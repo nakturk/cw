@@ -1,0 +1,54 @@
+[package]
+name = "chromawall"
+version = "0.1.0"
+edition = "2024"
+description = "4K GPU-accelerated procedural shader live wallpaper for Windows 11 (with cross-platform architecture for Linux)"
+
+[dependencies]
+# GPU rendering backend (DX12 on Windows 11, Vulkan on Linux)
+wgpu = "24.0"
+# Shader translation & validation (GLSL -> WGSL for Shadertoy compatibility)
+naga = { version = "24.0", features = ["glsl-in", "wgsl-out", "wgsl-in"] }
+# Windowing and event loop
+winit = "0.30"
+raw-window-handle = "0.6"
+# Lightweight immediate-mode UI (created on-demand only when Settings is open)
+egui = "0.31"
+egui-winit = "0.31"
+egui-wgpu = "0.31"
+# System tray icon and native context menu
+tray-icon = "0.20"
+# Synchronous polling for wgpu async initialization
+pollster = "0.4"
+# Zero-copy uniform buffer casting
+bytemuck = { version = "1.21", features = ["derive"] }
+# Configuration serialization and OS config directories
+serde = { version = "1.0", features = ["derive"] }
+toml = "0.8"
+directories = "6.0"
+# Event-driven file watcher for shader hot-reload (zero polling CPU overhead)
+notify = "8.0"
+# Logging
+log = "0.4"
+env_logger = "0.11"
+
+[target.'cfg(windows)'.dependencies]
+# Direct Win32 API bindings for WorkerW desktop hosting, DPI, Smart Pause, and Registry autostart
+windows = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Power",
+    "Win32_System_Registry",
+    "Win32_System_StationsAndDesktops",
+    "Win32_System_Threading",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[profile.release]
+# Optimize for minimal CPU usage and small portable binary size
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true

@@ -1,0 +1,155 @@
+//! Application configuration management and filesystem path resolution.
+//!
+//! Stores user preferences in `%APPDATA%\ChromaWall\config.toml` on Windows
+//! (and `~/.config/chromawall/config.toml` on Linux) and ensures the custom
+//! shaders directory exists.
+
+use directories::ProjectDirs;
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+/// Application name used for config directories, registry autostart, and window titles.
+pub const APP_NAME: &str = "ChromaWall";
+
+/// Persistent user configuration serialized to `config.toml`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct AppConfig {
+    /// Identifier of the active shader (e.g. `"builtin:aurora"` or `"custom:my_shader.glsl"`).
+    pub active_shader: String,
+    /// Target frame rate cap (`0` means uncapped / VSync rate).
+    pub fps_limit: u32,
+    /// Internal GPU render resolution scale factor (0.50 to 1.00 of native 4K resolution).
+    pub render_scale: f32,
+    /// Multiplier for shader time progression (0.1 to 3.0).
+    pub speed: f32,
+    /// Whether the user manually paused rendering.
+    pub manual_pause: bool,
+    /// Automatically pause rendering when a fullscreen or maximized window covers the primary display.
+    pub pause_on_fullscreen: bool,
+    /// Automatically pause rendering when running on battery power.
+    pub pause_on_battery: bool,
+    /// Automatically pause rendering when the desktop session is locked.
+    pub pause_on_lock: bool,
+    /// Whether the application is registered to launch at OS login.
+    pub start_with_os: bool,
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            active_shader: "builtin:aurora".to_string(),
+            fps_limit: 60,
+            render_scale: 1.0,
+            speed: 1.0,
+            manual_pause: false,
+            pause_on_fullscreen: true,
+            pause_on_battery: true,
+            pause_on_lock: true,
+            start_with_os: false,
+        }
+    }
+}
+
+/// Resolved application directories for configuration and custom shader storage.
+#[derive(Debug, Clone)]
+pub struct AppPaths {
+    /// Path to `config.toml`.
+    pub config_file: PathBuf,
+    /// Directory where users drop custom `.wgsl`, `.glsl`, or `.frag` shader files.
+    pub shaders_dir: PathBuf,
+}
+
+impl AppPaths {
+    /// Resolves and creates the application's config and custom shaders directories.
+    pub fn resolve() -> Self {
+        let base_dir = ProjectDirs::from("dev", "chromawall", APP_NAME)
+            .map(|dirs| dirs.config_dir().to_path_buf())
+            .unwrap_or_else(|| {
+                std::env::current_exe()
+                    .ok()
+                    .and_then(|exe| exe.parent().map(|p| p.to_path_buf()))
+                    .unwrap_or_else(|| PathBuf::from("."))
+            });
+
+        let shaders_dir = base_dir.join("shaders");
+        let config_file = base_dir.join("config.toml");
+
+        if let Err(err) = fs::create_dir_all(&shaders_dir) {
+            log::warn!("Failed to create shaders directory {:?}: {}", shaders_dir, err);
+        }
+
+        // Write a tiny README into the shaders folder on first run so users know how to add shaders.
+        let readme_path = shaders_dir.join("README.txt");
+        if !readme_path.exists() {
+            let readme_content = "\
+ChromaWall Custom Shaders Folder
+================================
+Drop .wgsl, .glsl, or .frag files into this folder.
+Changes are detected and hot-reloaded automatically!
+
+1. Shadertoy-compatible GLSL (.glsl / .frag):
+   Write a standard `void mainImage(out vec4 fragColor, in vec2 fragCoord)` function.
+   Available uniforms:
+     - vec3  iResolution  (viewport width, height, aspect)
+     - float iTime        (elapsed seconds)
+     - float iTimeDelta   (frame delta seconds)
+     - int   iFrame       (frame counter)
+     - vec4  iMouse       (xy: pixel cursor pos, zw: normalized 0..1 cursor pos)
+
+2. Native WGSL (.wgsl):
+   Provide a `@fragment fn fs_main(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32>`
+   entry point using the standard `Uniforms` struct at `@group(0) @binding(0)`.
+";
+            let _ = fs::write(&readme_path, readme_content);
+        }
+
+        Self {
+            config_file,
+            shaders_dir,
+        }
+    }
+}
+
+impl AppConfig {
+    /// Loads configuration from disk, falling back to defaults if missing or invalid.
+    pub fn load(path: &Path) -> Self {
+        match fs::read_to_string(path) {
+            Ok(content) => match toml::from_str::<AppConfig>(&content) {
+                Ok(mut cfg) => {
+                    cfg.sanitize();
+                    cfg
+                }
+                Err(err) => {
+                    log::warn!("Failed to parse config file {:?}: {}. Using defaults.", path, err);
+                    Self::default()
+                }
+            },
+            Err(_) => {
+                let defaults = Self::default();
+                let _ = defaults.save(path);
+                defaults
+            }
+        }
+    }
+
+    /// Persists the current configuration to `config.toml`.
+    pub fn save(&self, path: &Path) -> Result<(), String> {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("Failed to create config dir: {e}"))?;
+        }
+        let serialized =
+            toml::to_string_pretty(self).map_err(|e| format!("Failed to serialize config: {e}"))?;
+        fs::write(path, serialized).map_err(|e| format!("Failed to write config file: {e}"))
+    }
+
+    /// Clamps numeric fields into safe operating ranges.
+    pub fn sanitize(&mut self) {
+        self.render_scale = self.render_scale.clamp(0.5, 1.0);
+        self.speed = self.speed.clamp(0.1, 3.0);
+        if self.fps_limit > 0 {
+            self.fps_limit = self.fps_limit.clamp(10, 240);
+        }
+    }
+}
