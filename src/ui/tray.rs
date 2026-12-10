@@ -5,6 +5,10 @@
 
 use crate::config::APP_NAME;
 use crate::shaders::ShaderEntry;
+#[cfg(target_os = "linux")]
+use std::cell::RefCell;
+#[cfg(target_os = "linux")]
+use std::sync::{Arc, Mutex};
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem, Submenu};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
@@ -18,9 +22,8 @@ pub enum TrayAction {
     Quit,
 }
 
-/// Manages the OS system tray icon and its dynamic context menu.
-pub struct TrayController {
-    tray_icon: TrayIcon,
+/// Menu item identifiers used to map tray menu events back to actions.
+struct MenuIds {
     open_settings_id: MenuId,
     toggle_pause_id: MenuId,
     open_folder_id: MenuId,
@@ -29,16 +32,34 @@ pub struct TrayController {
     shader_item_ids: Vec<(MenuId, String)>,
 }
 
+#[cfg(target_os = "linux")]
+thread_local! {
+    // `tray-icon` uses GTK/libappindicator on Linux, which is `!Send` and must live on the GTK thread.
+    static LINUX_TRAY_ICON: RefCell<Option<TrayIcon>> = const { RefCell::new(None) };
+}
+
+/// Manages the OS system tray icon and its dynamic context menu.
+pub struct TrayController {
+    #[cfg(not(target_os = "linux"))]
+    tray_icon: TrayIcon,
+    #[cfg(not(target_os = "linux"))]
+    ids: MenuIds,
+    #[cfg(target_os = "linux")]
+    ids: Arc<Mutex<MenuIds>>,
+    #[cfg(target_os = "linux")]
+    gtk_thread: Option<std::thread::JoinHandle<()>>,
+}
+
 impl TrayController {
     /// Creates the system tray icon with an initial menu built from the shader catalog.
+    #[cfg(not(target_os = "linux"))]
     pub fn new(
         shaders: &[ShaderEntry],
         active_shader_id: &str,
         is_manual_paused: bool,
     ) -> Result<Self, String> {
         let icon = generate_tray_icon()?;
-        let (menu, open_settings_id, toggle_pause_id, open_folder_id, quit_id, shader_item_ids) =
-            Self::build_menu(shaders, active_shader_id, is_manual_paused);
+        let (menu, ids) = Self::build_menu(shaders, active_shader_id, is_manual_paused);
 
         let tray_icon = TrayIconBuilder::new()
             .with_tooltip(format!("{APP_NAME} — 4K GPU Live Wallpaper"))
@@ -48,31 +69,111 @@ impl TrayController {
             .build()
             .map_err(|e| format!("Failed to create system tray icon: {e}"))?;
 
+        Ok(Self { tray_icon, ids })
+    }
+
+    /// Creates the system tray icon on a dedicated GTK main-loop thread on Linux.
+    #[cfg(target_os = "linux")]
+    pub fn new(
+        shaders: &[ShaderEntry],
+        active_shader_id: &str,
+        is_manual_paused: bool,
+    ) -> Result<Self, String> {
+        let shaders_owned = shaders.to_vec();
+        let active_owned = active_shader_id.to_string();
+        let (init_tx, init_rx) = std::sync::mpsc::channel::<Result<MenuIds, String>>();
+
+        let handle = std::thread::Builder::new()
+            .name("chromawall-gtk-tray".to_string())
+            .spawn(move || {
+                if let Err(e) = gtk::init() {
+                    let _ = init_tx.send(Err(format!("Failed to initialize GTK for tray icon: {e}")));
+                    return;
+                }
+
+                let icon = match generate_tray_icon() {
+                    Ok(icon) => icon,
+                    Err(e) => {
+                        let _ = init_tx.send(Err(e));
+                        return;
+                    }
+                };
+                let (menu, ids) = Self::build_menu(&shaders_owned, &active_owned, is_manual_paused);
+
+                let tray_icon = match TrayIconBuilder::new()
+                    .with_tooltip(format!("{APP_NAME} — 4K GPU Live Wallpaper"))
+                    .with_icon(icon)
+                    .with_menu(Box::new(menu))
+                    .with_menu_on_left_click(false)
+                    .build()
+                {
+                    Ok(tray) => tray,
+                    Err(e) => {
+                        let _ = init_tx.send(Err(format!("Failed to create system tray icon: {e}")));
+                        return;
+                    }
+                };
+
+                LINUX_TRAY_ICON.with(|cell| {
+                    *cell.borrow_mut() = Some(tray_icon);
+                });
+
+                let _ = init_tx.send(Ok(ids));
+                gtk::main();
+
+                LINUX_TRAY_ICON.with(|cell| {
+                    *cell.borrow_mut() = None;
+                });
+            })
+            .map_err(|e| format!("Failed to spawn GTK tray thread: {e}"))?;
+
+        let ids = init_rx
+            .recv()
+            .map_err(|e| format!("GTK tray thread terminated during init: {e}"))??;
+
         Ok(Self {
-            tray_icon,
-            open_settings_id,
-            toggle_pause_id,
-            open_folder_id,
-            quit_id,
-            shader_item_ids,
+            ids: Arc::new(Mutex::new(ids)),
+            gtk_thread: Some(handle),
         })
     }
 
     /// Rebuilds the tray menu when the shader list, active shader, or pause state changes.
+    #[cfg(not(target_os = "linux"))]
     pub fn update_menu(
         &mut self,
         shaders: &[ShaderEntry],
         active_shader_id: &str,
         is_manual_paused: bool,
     ) {
-        let (menu, open_settings_id, toggle_pause_id, open_folder_id, quit_id, shader_item_ids) =
-            Self::build_menu(shaders, active_shader_id, is_manual_paused);
-        self.open_settings_id = open_settings_id;
-        self.toggle_pause_id = toggle_pause_id;
-        self.open_folder_id = open_folder_id;
-        self.quit_id = quit_id;
-        self.shader_item_ids = shader_item_ids;
+        let (menu, ids) = Self::build_menu(shaders, active_shader_id, is_manual_paused);
+        self.ids = ids;
         self.tray_icon.set_menu(Some(Box::new(menu)));
+    }
+
+    /// Dispatches a tray menu rebuild onto the GTK main loop on Linux.
+    #[cfg(target_os = "linux")]
+    pub fn update_menu(
+        &mut self,
+        shaders: &[ShaderEntry],
+        active_shader_id: &str,
+        is_manual_paused: bool,
+    ) {
+        let shaders_owned = shaders.to_vec();
+        let active_owned = active_shader_id.to_string();
+        let ids_arc = Arc::clone(&self.ids);
+
+        gtk::glib::idle_add_once(move || {
+            let (menu, new_ids) =
+                Self::build_menu(&shaders_owned, &active_owned, is_manual_paused);
+            LINUX_TRAY_ICON.with(|cell| {
+                if let Some(tray) = cell.borrow_mut().as_mut() {
+                    tray.set_menu(Some(Box::new(menu)));
+                }
+            });
+            if let Ok(mut guard) = ids_arc.lock() {
+                *guard = new_ids;
+            }
+        });
     }
 
     /// Polls non-blocking tray click and menu selection events.
@@ -91,19 +192,28 @@ impl TrayController {
             }
         }
 
+        #[cfg(not(target_os = "linux"))]
+        let ids_ref = &self.ids;
+        #[cfg(target_os = "linux")]
+        let Ok(ids_guard) = self.ids.lock() else {
+            return actions;
+        };
+        #[cfg(target_os = "linux")]
+        let ids_ref = &*ids_guard;
+
         // Handle right-click context menu selections.
         while let Ok(event) = MenuEvent::receiver().try_recv() {
             let id = event.id;
-            if id == self.open_settings_id {
+            if id == ids_ref.open_settings_id {
                 actions.push(TrayAction::OpenSettings);
-            } else if id == self.toggle_pause_id {
+            } else if id == ids_ref.toggle_pause_id {
                 actions.push(TrayAction::TogglePause);
-            } else if id == self.open_folder_id {
+            } else if id == ids_ref.open_folder_id {
                 actions.push(TrayAction::OpenShadersFolder);
-            } else if id == self.quit_id {
+            } else if id == ids_ref.quit_id {
                 actions.push(TrayAction::Quit);
             } else if let Some((_, shader_id)) =
-                self.shader_item_ids.iter().find(|(item_id, _)| *item_id == id)
+                ids_ref.shader_item_ids.iter().find(|(item_id, _)| *item_id == id)
             {
                 actions.push(TrayAction::SelectShader(shader_id.clone()));
             }
@@ -117,14 +227,7 @@ impl TrayController {
         shaders: &[ShaderEntry],
         active_shader_id: &str,
         is_manual_paused: bool,
-    ) -> (
-        Menu,
-        MenuId,
-        MenuId,
-        MenuId,
-        MenuId,
-        Vec<(MenuId, String)>,
-    ) {
+    ) -> (Menu, MenuIds) {
         let menu = Menu::new();
 
         let open_settings = MenuItem::new("Open Settings...", true, None);
@@ -155,14 +258,30 @@ impl TrayController {
         let _ = menu.append(&PredefinedMenuItem::separator());
         let _ = menu.append(&quit);
 
-        (
-            menu,
-            open_settings.id().clone(),
-            toggle_pause.id().clone(),
-            open_folder.id().clone(),
-            quit.id().clone(),
+        let ids = MenuIds {
+            open_settings_id: open_settings.id().clone(),
+            toggle_pause_id: toggle_pause.id().clone(),
+            open_folder_id: open_folder.id().clone(),
+            quit_id: quit.id().clone(),
             shader_item_ids,
-        )
+        };
+
+        (menu, ids)
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for TrayController {
+    fn drop(&mut self) {
+        gtk::glib::idle_add_once(|| {
+            LINUX_TRAY_ICON.with(|cell| {
+                *cell.borrow_mut() = None;
+            });
+            gtk::main_quit();
+        });
+        if let Some(handle) = self.gtk_thread.take() {
+            let _ = handle.join();
+        }
     }
 }
 

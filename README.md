@@ -1,6 +1,6 @@
 # ChromaWall
 
-Ultra-lightweight **4K GPU-accelerated procedural shader live wallpaper** for **Windows 11**, built in **Rust + `wgpu`** with a cross-platform architecture ready for **Linux** (Wayland `wlr-layer-shell` / X11).
+Ultra-lightweight **4K GPU-accelerated procedural shader live wallpaper** for **Windows 11** and **Linux (X11)**, built in **Rust + `wgpu`** (with Wayland `wlr-layer-shell` support planned).
 
 ## Key Features
 - **Pure GPU Rendering (Near-0% CPU):** Uses `wgpu` (DirectX 12 on Windows 11, Vulkan on Linux) with a single full-screen triangle draw call and 48-byte uniform upload per frame.
@@ -9,16 +9,22 @@ Ultra-lightweight **4K GPU-accelerated procedural shader live wallpaper** for **
   - *Aurora Borealis*, *Deep Cosmic Nebula*, *Liquid Silk Plasma*, *Synthwave Horizon*, *Starfield Drift*
   - *Deep Ocean Caustics*, *Digital Rain*, *Bioluminescent Metaballs*, *Event Horizon*, *Prismatic Voronoi Crystal*
   - *Midnight Sakura Wind*, *Holographic Topo Waves*, *Winter Snowfall*, *Thunderstorm Rain*
-- **Custom WGSL & Shadertoy-Compatible GLSL + Hot-Reload:** Drop `.wgsl`, `.glsl`, or `.frag` files into `%APPDATA%\ChromaWall\shaders\` — edits are detected and hot-reloaded automatically without restarting.
+- **Custom WGSL & Shadertoy-Compatible GLSL + Hot-Reload:** Drop `.wgsl`, `.glsl`, or `.frag` files into `%APPDATA%\ChromaWall\shaders\` (Windows) or `~/.config/chromawall/shaders/` (Linux) — edits are detected and hot-reloaded automatically without restarting.
 - **Smart Pause (~0% CPU / 0% GPU):** Automatically pauses when a fullscreen or maximized window covers the primary display, when running on battery power, or when the screen is locked.
-- **Zero-Overhead Settings UI:** Runs silently in the Windows System Tray. Left-click the tray icon (or right-click → *Open Settings...*) to open the lightweight `egui` settings window; closing it destroys the UI completely.
-- **Portable Single `.exe`:** Config is stored in `%APPDATA%\ChromaWall\config.toml`, with an optional *Start with Windows* toggle in Settings.
+- **Zero-Overhead Settings UI:** Runs silently in the system tray (Windows System Tray or Linux GTK3/AppIndicator). Left-click the tray icon (or right-click → *Open Settings...*) to open the lightweight `egui` settings window; closing it destroys the UI completely.
+- **Portable Single Binary:** Config is stored in `%APPDATA%\ChromaWall\config.toml` (Windows) or `~/.config/chromawall/config.toml` (Linux), with an optional *Start with Windows / OS* toggle in Settings.
 
 ## Running
 Launch the portable release binary:
-```powershell
-.\target\release\chromawall.exe
-```
+
+- **Windows 11:**
+  ```powershell
+  .\target\release\chromawall.exe
+  ```
+- **Linux (X11):**
+  ```bash
+  ./target/release/chromawall
+  ```
 
 ## Building from Source
 
@@ -29,7 +35,7 @@ cargo test
 cargo build --release
 ```
 
-### Linux (Development Guide)
+### Linux
 Install system development libraries for `wgpu` (Vulkan), `winit` (Wayland/X11), and `tray-icon` (GTK3/AppIndicator):
 
 - **Ubuntu / Debian:**
@@ -50,20 +56,20 @@ Then pull and build:
 git clone https://github.com/nakturk/cw.git
 cd cw
 cargo test
-cargo run
+cargo build --release
+./target/release/chromawall
 ```
 
 **Linux Status:**
-- **Ready out of the box:** `wgpu` Vulkan rendering, all 14 4K shaders, custom WGSL/GLSL hot-reload (`~/.config/chromawall/shaders/`), `egui` Settings UI, XDG autostart (`~/.config/autostart/chromawall.desktop`), and `/sys/class/power_supply` battery Smart Pause.
-- **Next steps in `src/platform/linux.rs`:**
-  1. Attach the wallpaper window behind desktop icons via Wayland `wlr-layer-shell` (`Layer::Background`) or X11 `_NET_WM_WINDOW_TYPE_DESKTOP`.
-  2. Implement Linux fullscreen window occlusion & D-Bus lock-screen detection for Smart Pause.
-  3. Initialize GTK (`gtk::init()`) on Linux if using `tray-icon` with GTK3/AppIndicator (or switch to `ksni` for pure Wayland StatusNotifierItem).
+- **Supported on X11:** `wgpu` Vulkan rendering, all 14 4K shaders, custom WGSL/GLSL hot-reload (`~/.config/chromawall/shaders/`), dedicated GTK3/AppIndicator system tray thread, `egui` Settings UI, X11 desktop attachment behind desktop icons (`_NET_WM_WINDOW_TYPE_DESKTOP`, EWMH restacking below `nemo-desktop`, X11 SHAPE click-through), XRandR primary monitor geometry, global cursor tracking (`query_pointer`), Smart Pause (battery via `/sys/class/power_supply`, X11 screensaver lock, fullscreen/maximized occlusion), and XDG autostart (`~/.config/autostart/chromawall.desktop`).
+- **Remaining in `src/platform/linux.rs` (Wayland):**
+  1. Attach the wallpaper window behind desktop icons via Wayland `wlr-layer-shell` (`Layer::Background`).
+  2. Implement Wayland fullscreen window occlusion & D-Bus lock-screen detection for Smart Pause.
 
 ## Project Structure
 - `src/main.rs` — Event-driven `winit` loop (`ControlFlow::WaitUntil`), hot-reload watcher, and Smart Pause scheduler
-- `src/config.rs` — Persistent `config.toml` and `%APPDATA%\ChromaWall\shaders\` path management
-- `src/platform/` — Cross-platform `PlatformHost` trait (`windows.rs` for Windows 11 `Progman`/`WorkerW` + 24H2 support; `linux.rs` stub for Wayland/X11)
+- `src/config.rs` — Persistent `config.toml` and OS config/shaders path management
+- `src/platform/` — Cross-platform `PlatformHost` trait (`windows.rs` for Windows 11 `Progman`/`WorkerW` + 24H2 support; `linux.rs` for X11 desktop integration and Wayland detection)
 - `src/renderer/` — `wgpu` rendering engine, scaled offscreen upscale pass, and `naga` WGSL/GLSL compiler
 - `src/shaders/` — Built-in 4K WGSL shaders and custom shader discovery
 - `src/ui/` — System tray controller and on-demand `egui` Settings window

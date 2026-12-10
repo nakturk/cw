@@ -69,6 +69,9 @@ pub trait PlatformHost {
     /// Attaches the borderless wallpaper window behind the desktop icons on the primary monitor.
     fn attach_wallpaper_window(&self, window: &Window) -> Result<(), String>;
 
+    /// Keeps the wallpaper window stacked behind desktop icons (e.g., X11 `nemo-desktop`).
+    fn maintain_wallpaper_layer(&self, _window: &Window) {}
+
     /// Returns the physical pixel bounds of the primary monitor.
     fn primary_monitor_rect(&self) -> MonitorRect;
 

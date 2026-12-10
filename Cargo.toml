@@ -46,6 +46,12 @@ windows = { version = "0.59", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# GTK main loop required by `tray-icon` (libappindicator/GTK3) on Linux
+gtk = "0.18"
+# X11 EWMH desktop attachment, XRandR primary monitor bounds, cursor query, and Smart Pause
+x11rb = { version = "0.13", features = ["randr", "screensaver", "shape"] }
+
 [profile.release]
 # Optimize for minimal CPU usage and small portable binary size
 opt-level = 3

@@ -424,6 +424,7 @@ dependencies = [
  "egui-wgpu",
  "egui-winit",
  "env_logger",
+ "gtk",
  "log",
  "naga",
  "notify",
@@ -435,6 +436,7 @@ dependencies = [
  "wgpu",
  "windows 0.59.0",
  "winit",
+ "x11rb",
 ]
 
 [[package]]

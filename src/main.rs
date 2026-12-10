@@ -225,6 +225,7 @@ impl ChromaWallApp {
             self.monitor_rect = current;
             if let Some(w) = &self.wallpaper_window {
                 let _ = self.platform.attach_wallpaper_window(w);
+                self.platform.maintain_wallpaper_layer(w);
             }
             if let (Some(gpu), Some(renderer)) = (&self.gpu, &mut self.renderer) {
                 renderer.resize(&gpu.device, current.width, current.height);
@@ -372,7 +373,8 @@ impl ApplicationHandler for ChromaWallApp {
         self.monitor_rect = self.platform.primary_monitor_rect();
 
         // Create the borderless wallpaper window sized to the primary monitor's physical pixels.
-        let attrs = Window::default_attributes()
+        // On Linux, start hidden so `_NET_WM_WINDOW_TYPE_DESKTOP` is applied before mapping.
+        let mut attrs = Window::default_attributes()
             .with_title(format!("{APP_NAME} Wallpaper"))
             .with_decorations(false)
             .with_resizable(false)
@@ -385,6 +387,11 @@ impl ApplicationHandler for ChromaWallApp {
                 self.monitor_rect.height,
             ));
 
+        #[cfg(target_os = "linux")]
+        {
+            attrs = attrs.with_visible(false).with_active(false);
+        }
+
         let window = match event_loop.create_window(attrs) {
             Ok(w) => Arc::new(w),
             Err(err) => {
@@ -394,9 +401,15 @@ impl ApplicationHandler for ChromaWallApp {
             }
         };
 
-        // Attach the window behind the Windows 11 desktop icons via WorkerW.
+        // Attach the window behind the desktop icons.
         if let Err(err) = self.platform.attach_wallpaper_window(&window) {
             log::error!("Desktop attachment warning: {}", err);
+        }
+
+        #[cfg(target_os = "linux")]
+        {
+            window.set_visible(true);
+            self.platform.maintain_wallpaper_layer(&window);
         }
 
         // Initialize wgpu renderer & shared GPU context.
@@ -528,6 +541,11 @@ impl ApplicationHandler for ChromaWallApp {
                         renderer.resize(&gpu.device, new_size.width, new_size.height);
                     }
                 }
+                WindowEvent::Focused(true) => {
+                    if let Some(w) = &self.wallpaper_window {
+                        self.platform.maintain_wallpaper_layer(w);
+                    }
+                }
                 WindowEvent::RedrawRequested => {
                     if !self.pause_reason.is_paused() {
                         self.render_wallpaper_frame(Instant::now());
@@ -550,6 +568,9 @@ impl ApplicationHandler for ChromaWallApp {
             self.last_pause_check = now;
             self.check_monitor_resize();
             self.update_pause_state();
+            if let Some(w) = &self.wallpaper_window {
+                self.platform.maintain_wallpaper_layer(w);
+            }
         }
 
         if self.pause_reason.is_paused() {
