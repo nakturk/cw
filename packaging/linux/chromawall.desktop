@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=ChromaWall
+GenericName=Live Wallpaper
+Comment=4K GPU-accelerated procedural shader live wallpaper
+Exec=/usr/bin/chromawall
+Icon=chromawall
+Terminal=false
+Categories=Utility;DesktopSettings;Graphics;
+Keywords=wallpaper;shader;live;gpu;vulkan;
+StartupNotify=false

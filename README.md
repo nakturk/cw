@@ -60,6 +60,21 @@ cargo build --release
 ./target/release/chromawall
 ```
 
+#### Debian / Ubuntu / Linux Mint (`.deb` Package)
+Build a `.deb` package and install it with `dpkg`:
+```bash
+./packaging/linux/build-deb.sh
+sudo dpkg -i target/debian/chromawall_0.1.0_amd64.deb
+```
+If any runtime dependency is missing, resolve it with:
+```bash
+sudo apt-get install -f
+```
+To uninstall:
+```bash
+sudo dpkg -r chromawall
+```
+
 **Linux Status:**
 - **Supported on X11:** `wgpu` Vulkan rendering, all 14 4K shaders, custom WGSL/GLSL hot-reload (`~/.config/chromawall/shaders/`), dedicated GTK3/AppIndicator system tray thread, `egui` Settings UI, X11 desktop attachment behind desktop icons (`_NET_WM_WINDOW_TYPE_DESKTOP`, EWMH restacking below `nemo-desktop`, X11 SHAPE click-through), XRandR primary monitor geometry, global cursor tracking (`query_pointer`), Smart Pause (battery via `/sys/class/power_supply`, X11 screensaver lock, fullscreen/maximized occlusion), and XDG autostart (`~/.config/autostart/chromawall.desktop`).
 - **Remaining in `src/platform/linux.rs` (Wayland):**
@@ -73,3 +88,4 @@ cargo build --release
 - `src/renderer/` — `wgpu` rendering engine, scaled offscreen upscale pass, and `naga` WGSL/GLSL compiler
 - `src/shaders/` — Built-in 4K WGSL shaders and custom shader discovery
 - `src/ui/` — System tray controller and on-demand `egui` Settings window
+- `packaging/linux/` — Debian `.deb` packaging script, `.desktop` entry, and SVG icon
