@@ -448,8 +448,13 @@ impl SettingsWindow {
             {
                 actions.config_changed = true;
             }
+            let autostart_label = if cfg!(target_os = "windows") {
+                "Start with Windows"
+            } else {
+                "Start on Login"
+            };
             if ui
-                .checkbox(&mut config.start_with_os, "Start with Windows")
+                .checkbox(&mut config.start_with_os, autostart_label)
                 .changed()
             {
                 actions.toggle_autostart = Some(config.start_with_os);

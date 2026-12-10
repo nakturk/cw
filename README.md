@@ -21,11 +21,44 @@ Launch the portable release binary:
 ```
 
 ## Building from Source
+
+### Windows 11
 Requires Rust (`stable-x86_64-pc-windows-msvc`) and Visual Studio C++ Build Tools:
 ```powershell
 cargo test
 cargo build --release
 ```
+
+### Linux (Development Guide)
+Install system development libraries for `wgpu` (Vulkan), `winit` (Wayland/X11), and `tray-icon` (GTK3/AppIndicator):
+
+- **Ubuntu / Debian:**
+  ```bash
+  sudo apt install build-essential pkg-config libgtk-3-dev libayatana-appindicator3-dev libxdo-dev libwayland-dev libxkbcommon-dev libvulkan-dev
+  ```
+- **Arch Linux:**
+  ```bash
+  sudo pacman -S base-devel pkgconf gtk3 libayatana-appindicator xdotool wayland libxkbcommon vulkan-icd-loader
+  ```
+- **Fedora:**
+  ```bash
+  sudo dnf install gcc pkg-config gtk3-devel libayatana-appindicator-gtk3-devel libxdo-devel wayland-devel libxkbcommon-devel vulkan-loader-devel
+  ```
+
+Then pull and build:
+```bash
+git clone https://github.com/nakturk/cw.git
+cd cw
+cargo test
+cargo run
+```
+
+**Linux Status:**
+- **Ready out of the box:** `wgpu` Vulkan rendering, all 14 4K shaders, custom WGSL/GLSL hot-reload (`~/.config/chromawall/shaders/`), `egui` Settings UI, XDG autostart (`~/.config/autostart/chromawall.desktop`), and `/sys/class/power_supply` battery Smart Pause.
+- **Next steps in `src/platform/linux.rs`:**
+  1. Attach the wallpaper window behind desktop icons via Wayland `wlr-layer-shell` (`Layer::Background`) or X11 `_NET_WM_WINDOW_TYPE_DESKTOP`.
+  2. Implement Linux fullscreen window occlusion & D-Bus lock-screen detection for Smart Pause.
+  3. Initialize GTK (`gtk::init()`) on Linux if using `tray-icon` with GTK3/AppIndicator (or switch to `ksni` for pure Wayland StatusNotifierItem).
 
 ## Project Structure
 - `src/main.rs` — Event-driven `winit` loop (`ControlFlow::WaitUntil`), hot-reload watcher, and Smart Pause scheduler
