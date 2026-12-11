@@ -35,6 +35,13 @@ cargo test
 cargo build --release
 ```
 
+#### Windows 11 Installer (`.exe` Setup)
+Requires [Inno Setup 6](https://jrsoftware.org/isinfo.php) (`winget install JRSoftware.InnoSetup`):
+```powershell
+.\packaging\windows\build-installer.ps1
+```
+This builds `target\windows-installer\ChromaWall-0.1.0-x64-Setup.exe` with Start Menu / optional Desktop shortcuts, optional *Start with Windows*, and clean Add/Remove Programs uninstallation.
+
 ### Linux
 Install system development libraries for `wgpu` (Vulkan), `winit` (Wayland/X11), and `tray-icon` (GTK3/AppIndicator):
 
@@ -89,3 +96,4 @@ sudo dpkg -r chromawall
 - `src/shaders/` — Built-in 4K WGSL shaders and custom shader discovery
 - `src/ui/` — System tray controller and on-demand `egui` Settings window
 - `packaging/linux/` — Debian `.deb` packaging script, `.desktop` entry, and SVG icon
+- `packaging/windows/` — Windows 11 Inno Setup installer script (`.iss`), build script (`.ps1`), and multi-resolution `.ico` icon
