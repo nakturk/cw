@@ -21,6 +21,8 @@ pub struct SettingsStatus<'a> {
     pub surface_size: (u32, u32),
     pub render_size: (u32, u32),
     pub pause_reason: PauseReason,
+    pub measured_fps: f32,
+    pub cpu_load_percent: Option<f32>,
     pub last_shader_error: Option<&'a str>,
 }
 
@@ -291,6 +293,16 @@ impl SettingsWindow {
                     "GPU: {} ({})",
                     status.adapter_name, status.backend_name
                 ));
+                let fps_text = if status.pause_reason.is_paused() || status.measured_fps <= 0.1 {
+                    "--".to_string()
+                } else {
+                    format!("{:.0}", status.measured_fps)
+                };
+                let cpu_text = status
+                    .cpu_load_percent
+                    .map(|c| format!("{c:.0}%"))
+                    .unwrap_or_else(|| "--".to_string());
+                ui.small(format!("Live Load: {fps_text} FPS | System CPU: {cpu_text}"));
             });
 
             // Show shader compilation error banner if a custom shader failed to compile.
@@ -447,6 +459,39 @@ impl SettingsWindow {
                 .changed()
             {
                 actions.config_changed = true;
+            }
+            if ui
+                .checkbox(
+                    &mut config.pause_on_high_load,
+                    "Pause automatically when system load is high or GPU FPS drops",
+                )
+                .changed()
+            {
+                actions.config_changed = true;
+            }
+            if config.pause_on_high_load {
+                ui.indent("high_load_thresholds", |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label("Max CPU Load:");
+                        let mut cpu_limit = config.max_cpu_load_percent as u32;
+                        if ui
+                            .add(egui::Slider::new(&mut cpu_limit, 50..=95).suffix("%"))
+                            .changed()
+                        {
+                            config.max_cpu_load_percent = cpu_limit as u8;
+                            actions.config_changed = true;
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Min FPS Threshold:");
+                        if ui
+                            .add(egui::Slider::new(&mut config.min_fps_threshold, 8..=30).suffix(" FPS"))
+                            .changed()
+                        {
+                            actions.config_changed = true;
+                        }
+                    });
+                });
             }
             let autostart_label = if cfg!(target_os = "windows") {
                 "Start with Windows"

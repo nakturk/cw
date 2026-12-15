@@ -11,6 +11,7 @@
 use crate::config::APP_NAME;
 use crate::platform::{MonitorRect, PausePolicy, PauseReason, PlatformHost};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use std::cell::Cell;
 use std::fs;
 use std::path::{Path, PathBuf};
 use winit::window::Window;
@@ -57,6 +58,7 @@ struct X11State {
 pub struct LinuxPlatformHost {
     is_wayland: bool,
     x11: Option<X11State>,
+    prev_cpu_times: Cell<Option<(u64, u64)>>,
 }
 
 impl LinuxPlatformHost {
@@ -84,7 +86,11 @@ impl LinuxPlatformHost {
             None
         };
 
-        Self { is_wayland, x11 }
+        Self {
+            is_wayland,
+            x11,
+            prev_cpu_times: Cell::new(None),
+        }
     }
 
     fn init_x11() -> Result<X11State, String> {
@@ -638,5 +644,39 @@ impl PlatformHost for LinuxPlatformHost {
 
     fn open_directory(&self, path: &Path) {
         let _ = std::process::Command::new("xdg-open").arg(path).spawn();
+    }
+
+    fn sample_cpu_load_percent(&self) -> Option<f32> {
+        let content = fs::read_to_string("/proc/stat").ok()?;
+        let line = content.lines().find(|l| l.starts_with("cpu "))?;
+        let mut nums = line
+            .split_whitespace()
+            .skip(1)
+            .filter_map(|v| v.parse::<u64>().ok());
+
+        let user = nums.next()?;
+        let nice = nums.next()?;
+        let system = nums.next()?;
+        let idle = nums.next()?;
+        let iowait = nums.next().unwrap_or(0);
+        let rest: u64 = nums.sum();
+
+        let idle_all = idle.saturating_add(iowait);
+        let total = user
+            .saturating_add(nice)
+            .saturating_add(system)
+            .saturating_add(idle_all)
+            .saturating_add(rest);
+
+        let cur = (idle_all, total);
+        let prev = self.prev_cpu_times.replace(Some(cur))?;
+
+        let total_delta = cur.1.saturating_sub(prev.1);
+        if total_delta == 0 {
+            return None;
+        }
+        let idle_delta = cur.0.saturating_sub(prev.0);
+        let busy_delta = total_delta.saturating_sub(idle_delta);
+        Some(((busy_delta as f32 / total_delta as f32) * 100.0).clamp(0.0, 100.0))
     }
 }

@@ -189,6 +189,171 @@ pub fn builtin_shaders() -> Vec<ShaderEntry> {
                 language: ShaderLanguage::Wgsl,
             },
         },
+        ShaderEntry {
+            id: "builtin:neon_tunnel".to_string(),
+            name: "Neon Cyber Tunnel 3D".to_string(),
+            description:
+                "Raymarched 3D twisting sci-fi neon corridor with glowing energy rings and cursor steering"
+                    .to_string(),
+            origin: ShaderOrigin::Builtin {
+                source: include_str!("builtin/neon_tunnel.wgsl"),
+                language: ShaderLanguage::Wgsl,
+            },
+        },
+        ShaderEntry {
+            id: "builtin:mandelbulb".to_string(),
+            name: "Mandelbulb Fractal 3D".to_string(),
+            description:
+                "Raymarched 3D power-8 Mandelbulb fractal with iridescent orbit-trap shading and cursor orbit"
+                    .to_string(),
+            origin: ShaderOrigin::Builtin {
+                source: include_str!("builtin/mandelbulb.wgsl"),
+                language: ShaderLanguage::Wgsl,
+            },
+        },
+        ShaderEntry {
+            id: "builtin:cyber_city".to_string(),
+            name: "Cyberpunk Megacity 3D".to_string(),
+            description:
+                "Raymarched 3D nocturnal skyscraper canyon flyover with neon windows and traffic streams"
+                    .to_string(),
+            origin: ShaderOrigin::Builtin {
+                source: include_str!("builtin/cyber_city.wgsl"),
+                language: ShaderLanguage::Wgsl,
+            },
+        },
+        ShaderEntry {
+            id: "builtin:crystal_cavern".to_string(),
+            name: "Crystal Cavern 3D".to_string(),
+            description:
+                "Raymarched 3D underground cave lined with glowing amethyst and aquamarine crystal clusters"
+                    .to_string(),
+            origin: ShaderOrigin::Builtin {
+                source: include_str!("builtin/crystal_cavern.wgsl"),
+                language: ShaderLanguage::Wgsl,
+            },
+        },
+        ShaderEntry {
+            id: "builtin:volumetric_clouds".to_string(),
+            name: "Sunset Cloudscape 3D".to_string(),
+            description:
+                "Volumetric 3D raymarched sunset sky gliding over sunlit billowing cumulus clouds"
+                    .to_string(),
+            origin: ShaderOrigin::Builtin {
+                source: include_str!("builtin/volumetric_clouds.wgsl"),
+                language: ShaderLanguage::Wgsl,
+            },
+        },
+        ShaderEntry {
+            id: "builtin:floating_islands".to_string(),
+            name: "Floating Monoliths 3D".to_string(),
+            description:
+                "Raymarched 3D levitating obsidian monoliths and glowing rune rings over a reflective twilight sea"
+                    .to_string(),
+            origin: ShaderOrigin::Builtin {
+                source: include_str!("builtin/floating_islands.wgsl"),
+                language: ShaderLanguage::Wgsl,
+            },
+        },
+        ShaderEntry {
+            id: "builtin:molten_core".to_string(),
+            name: "Molten Planet Core 3D".to_string(),
+            description:
+                "Raymarched 3D fractured volcanic planetoid with glowing magma fissures and orbiting embers"
+                    .to_string(),
+            origin: ShaderOrigin::Builtin {
+                source: include_str!("builtin/molten_core.wgsl"),
+                language: ShaderLanguage::Wgsl,
+            },
+        },
+        ShaderEntry {
+            id: "builtin:infinite_temple".to_string(),
+            name: "Infinite Fractal Temple 3D".to_string(),
+            description:
+                "Raymarched 3D recursive Menger-sponge architectural cathedral with golden volumetric glow"
+                    .to_string(),
+            origin: ShaderOrigin::Builtin {
+                source: include_str!("builtin/infinite_temple.wgsl"),
+                language: ShaderLanguage::Wgsl,
+            },
+        },
+        ShaderEntry {
+            id: "builtin:deep_abyss".to_string(),
+            name: "Bioluminescent Jellyfish 3D".to_string(),
+            description:
+                "Raymarched 3D translucent bioluminescent jellyfish pulsing gracefully in the deep ocean"
+                    .to_string(),
+            origin: ShaderOrigin::Builtin {
+                source: include_str!("builtin/deep_abyss.wgsl"),
+                language: ShaderLanguage::Wgsl,
+            },
+        },
+        ShaderEntry {
+            id: "builtin:chrome_torus".to_string(),
+            name: "Liquid Chrome Knot 3D".to_string(),
+            description:
+                "Raymarched 3D twisted liquid-chrome torus sculpture with iridescent studio reflections"
+                    .to_string(),
+            origin: ShaderOrigin::Builtin {
+                source: include_str!("builtin/chrome_torus.wgsl"),
+                language: ShaderLanguage::Wgsl,
+            },
+        },
+        ShaderEntry {
+            id: "builtin:earth_3d".to_string(),
+            name: "Planet Earth 3D".to_string(),
+            description:
+                "3D orbital planet Earth with continents, clouds, night city lights, atmosphere, and orbiting moon"
+                    .to_string(),
+            origin: ShaderOrigin::Builtin {
+                source: include_str!("builtin/earth_3d.wgsl"),
+                language: ShaderLanguage::Wgsl,
+            },
+        },
+        ShaderEntry {
+            id: "builtin:neon_moto_3d".to_string(),
+            name: "Neon Superbike 3D".to_string(),
+            description:
+                "Raymarched 3D cyber superbike leaning through a neon night highway with glowing wheel rims and trails"
+                    .to_string(),
+            origin: ShaderOrigin::Builtin {
+                source: include_str!("builtin/neon_moto_3d.wgsl"),
+                language: ShaderLanguage::Wgsl,
+            },
+        },
+        ShaderEntry {
+            id: "builtin:offroad_4x4_3d".to_string(),
+            name: "Desert 4x4 Overland 3D".to_string(),
+            description:
+                "Raymarched 3D expedition 4x4 off-roader climbing golden desert canyon dunes with LED lightbar and dust"
+                    .to_string(),
+            origin: ShaderOrigin::Builtin {
+                source: include_str!("builtin/offroad_4x4_3d.wgsl"),
+                language: ShaderLanguage::Wgsl,
+            },
+        },
+        ShaderEntry {
+            id: "builtin:black_stallion_3d".to_string(),
+            name: "Black Stallion 3D".to_string(),
+            description:
+                "Raymarched 3D glossy black stallion galloping across a misty golden twilight beach with cursor orbit"
+                    .to_string(),
+            origin: ShaderOrigin::Builtin {
+                source: include_str!("builtin/black_stallion_3d.wgsl"),
+                language: ShaderLanguage::Wgsl,
+            },
+        },
+        ShaderEntry {
+            id: "builtin:nokia_3d".to_string(),
+            name: "Nokia 3D".to_string(),
+            description:
+                "Slowly floating 3D extruded 2023 Nokia wordmark in deep space with electric blue bevel glow"
+                    .to_string(),
+            origin: ShaderOrigin::Builtin {
+                source: include_str!("builtin/nokia_3d.wgsl"),
+                language: ShaderLanguage::Wgsl,
+            },
+        },
     ]
 }
 

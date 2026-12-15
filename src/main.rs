@@ -11,12 +11,14 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod config;
+mod performance;
 mod platform;
 mod renderer;
 mod shaders;
 mod ui;
 
 use crate::config::{AppConfig, AppPaths, APP_NAME};
+use crate::performance::{PerformanceGuard, PerformancePolicy};
 use crate::platform::{create_platform_host, MonitorRect, PausePolicy, PauseReason, PlatformHost};
 use crate::renderer::shader::ShaderUniforms;
 use crate::renderer::{GpuContext, WallpaperRenderer};
@@ -62,6 +64,7 @@ struct ChromaWallApp {
     // Runtime timing & status
     monitor_rect: MonitorRect,
     pause_reason: PauseReason,
+    perf_guard: PerformanceGuard,
     last_pause_check: Instant,
     last_frame_time: Instant,
     elapsed_shader_time: f32,
@@ -115,6 +118,7 @@ impl ChromaWallApp {
             pending_reload_at: None,
             monitor_rect,
             pause_reason: PauseReason::Active,
+            perf_guard: PerformanceGuard::new(now),
             last_pause_check: now - SMART_PAUSE_CHECK_INTERVAL,
             last_frame_time: now,
             elapsed_shader_time: 0.0,
@@ -146,6 +150,7 @@ impl ChromaWallApp {
                     log::info!("Activated shader: {} ({})", entry.name, entry.id);
                     self.config.active_shader = entry.id;
                     self.last_shader_error = None;
+                    self.perf_guard.reset(Instant::now());
                     let _ = self.config.save(&self.paths.config_file);
                     self.refresh_tray_menu();
                 }
@@ -183,8 +188,9 @@ impl ChromaWallApp {
         }
     }
 
-    /// Evaluates manual pause and OS Smart Pause policies.
+    /// Evaluates manual pause, OS Smart Pause, and CPU/GPU performance guard policies.
     fn update_pause_state(&mut self) {
+        let now = Instant::now();
         let new_reason = if self.config.manual_pause {
             PauseReason::Manual
         } else {
@@ -195,14 +201,40 @@ impl ChromaWallApp {
             if let Some(s) = &self.settings_window {
                 ignored.push(s.window());
             }
-            self.platform.evaluate_pause_state(
+            let os_reason = self.platform.evaluate_pause_state(
                 PausePolicy {
                     pause_on_fullscreen: self.config.pause_on_fullscreen,
                     pause_on_battery: self.config.pause_on_battery,
                     pause_on_lock: self.config.pause_on_lock,
                 },
                 &ignored,
-            )
+            );
+            if os_reason.is_paused() {
+                os_reason
+            } else {
+                let cpu_load = self.platform.sample_cpu_load_percent();
+                let is_rendering_active = self.pause_reason == PauseReason::Active;
+                let min_fps = if self.config.fps_limit > 0 {
+                    (self.config.min_fps_threshold as f32).min(self.config.fps_limit as f32 * 0.75)
+                } else {
+                    self.config.min_fps_threshold as f32
+                };
+                let throttled = self.perf_guard.evaluate(
+                    PerformancePolicy {
+                        enabled: self.config.pause_on_high_load,
+                        max_cpu_percent: self.config.max_cpu_load_percent as f32,
+                        min_fps,
+                    },
+                    cpu_load,
+                    is_rendering_active,
+                    now,
+                );
+                if throttled {
+                    PauseReason::HighSystemLoad
+                } else {
+                    PauseReason::Active
+                }
+            }
         };
 
         if new_reason != self.pause_reason {
@@ -279,6 +311,7 @@ impl ChromaWallApp {
                 }
                 TrayAction::TogglePause => {
                     self.config.manual_pause = !self.config.manual_pause;
+                    self.perf_guard.reset(Instant::now());
                     let _ = self.config.save(&self.paths.config_file);
                     self.update_pause_state();
                     self.refresh_tray_menu();
@@ -339,8 +372,12 @@ impl ChromaWallApp {
             ],
         };
 
+        let render_start = Instant::now();
         match renderer.render(&gpu.device, &gpu.queue, uniforms) {
-            Ok(()) => {}
+            Ok(()) => {
+                let render_ms = render_start.elapsed().as_secs_f32() * 1000.0;
+                self.perf_guard.record_frame(render_ms, raw_dt, now);
+            }
             Err(wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) => {
                 renderer.reconfigure(&gpu.device);
             }
@@ -481,6 +518,8 @@ impl ApplicationHandler for ChromaWallApp {
                         surface_size: renderer.surface_size(),
                         render_size: renderer.render_size(),
                         pause_reason: self.pause_reason,
+                        measured_fps: self.perf_guard.measured_fps(),
+                        cpu_load_percent: self.perf_guard.last_cpu_load(),
                         last_shader_error: self.last_shader_error.as_deref(),
                     };
                     ui_actions = Some(settings.render(
@@ -509,6 +548,7 @@ impl ApplicationHandler for ChromaWallApp {
                     }
                     if actions.config_changed {
                         self.config.sanitize();
+                        self.perf_guard.reset(Instant::now());
                         if let (Some(gpu), Some(renderer)) = (&self.gpu, &mut self.renderer) {
                             renderer.set_render_scale(&gpu.device, self.config.render_scale);
                         }
@@ -570,6 +610,9 @@ impl ApplicationHandler for ChromaWallApp {
             self.update_pause_state();
             if let Some(w) = &self.wallpaper_window {
                 self.platform.maintain_wallpaper_layer(w);
+            }
+            if let Some(settings) = &self.settings_window {
+                settings.request_redraw();
             }
         }
 

@@ -10,12 +10,13 @@
 use crate::config::APP_NAME;
 use crate::platform::{MonitorRect, PausePolicy, PauseReason, PlatformHost};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use std::cell::Cell;
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
 use std::ptr;
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{BOOL, HWND, LPARAM, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{BOOL, FILETIME, HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTOPRIMARY,
 };
@@ -27,6 +28,7 @@ use windows::Win32::System::Registry::{
 use windows::Win32::System::StationsAndDesktops::{
     CloseDesktop, GetUserObjectInformationW, OpenInputDesktop, DESKTOP_READOBJECTS, UOI_NAME,
 };
+use windows::Win32::System::Threading::GetSystemTimes;
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, FindWindowExW, FindWindowW, GetClassNameW, GetCursorPos, GetForegroundWindow,
@@ -41,12 +43,20 @@ use winit::window::Window;
 const RUN_REG_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 
 /// Windows 11 implementation of `PlatformHost`.
-pub struct WindowsPlatformHost;
+pub struct WindowsPlatformHost {
+    prev_cpu_times: Cell<Option<(u64, u64, u64)>>,
+}
 
 impl WindowsPlatformHost {
     /// Creates a new Windows platform host instance.
     pub fn new() -> Self {
-        Self
+        Self {
+            prev_cpu_times: Cell::new(None),
+        }
+    }
+
+    fn filetime_to_u64(ft: FILETIME) -> u64 {
+        ((ft.dwHighDateTime as u64) << 32) | (ft.dwLowDateTime as u64)
     }
 
     /// Extracts the raw Win32 `HWND` from a `winit::window::Window`.
@@ -489,5 +499,35 @@ impl PlatformHost for WindowsPlatformHost {
                 SW_SHOWNORMAL,
             );
         }
+    }
+
+    fn sample_cpu_load_percent(&self) -> Option<f32> {
+        let mut idle = FILETIME::default();
+        let mut kernel = FILETIME::default();
+        let mut user = FILETIME::default();
+        let ok = unsafe {
+            GetSystemTimes(Some(&mut idle), Some(&mut kernel), Some(&mut user)).is_ok()
+        };
+        if !ok {
+            return None;
+        }
+
+        let cur = (
+            Self::filetime_to_u64(idle),
+            Self::filetime_to_u64(kernel),
+            Self::filetime_to_u64(user),
+        );
+        let prev = self.prev_cpu_times.replace(Some(cur))?;
+
+        let idle_delta = cur.0.saturating_sub(prev.0);
+        let kernel_delta = cur.1.saturating_sub(prev.1);
+        let user_delta = cur.2.saturating_sub(prev.2);
+        // Win32 `kernel` time includes `idle` time.
+        let total_delta = kernel_delta.saturating_add(user_delta);
+        if total_delta == 0 {
+            return None;
+        }
+        let busy_delta = total_delta.saturating_sub(idle_delta);
+        Some(((busy_delta as f32 / total_delta as f32) * 100.0).clamp(0.0, 100.0))
     }
 }

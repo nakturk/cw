@@ -5,12 +5,15 @@ Ultra-lightweight **4K GPU-accelerated procedural shader live wallpaper** for **
 ## Key Features
 - **Pure GPU Rendering (Near-0% CPU):** Uses `wgpu` (DirectX 12 on Windows 11, Vulkan on Linux) with a single full-screen triangle draw call and 48-byte uniform upload per frame.
 - **4K Resolution & GPU Scaling:** Native 4K (`3840x2160`) direct rendering, plus optional 50% / 75% internal render scale with hardware bilinear upscaling to reduce GPU load.
-- **14 Built-in 4K Procedural Shaders:**
+- **29 Built-in 4K Procedural Shaders:**
   - *Aurora Borealis*, *Deep Cosmic Nebula*, *Liquid Silk Plasma*, *Synthwave Horizon*, *Starfield Drift*
   - *Deep Ocean Caustics*, *Digital Rain*, *Bioluminescent Metaballs*, *Event Horizon*, *Prismatic Voronoi Crystal*
   - *Midnight Sakura Wind*, *Holographic Topo Waves*, *Winter Snowfall*, *Thunderstorm Rain*
+  - *Neon Cyber Tunnel 3D*, *Mandelbulb Fractal 3D*, *Cyberpunk Megacity 3D*, *Crystal Cavern 3D*, *Sunset Cloudscape 3D*
+  - *Floating Monoliths 3D*, *Molten Planet Core 3D*, *Infinite Fractal Temple 3D*, *Bioluminescent Jellyfish 3D*, *Liquid Chrome Knot 3D*
+  - *Planet Earth 3D*, *Neon Superbike 3D*, *Desert 4x4 Overland 3D*, *Black Stallion 3D*, *Nokia 3D*
 - **Custom WGSL & Shadertoy-Compatible GLSL + Hot-Reload:** Drop `.wgsl`, `.glsl`, or `.frag` files into `%APPDATA%\ChromaWall\shaders\` (Windows) or `~/.config/chromawall/shaders/` (Linux) — edits are detected and hot-reloaded automatically without restarting.
-- **Smart Pause (~0% CPU / 0% GPU):** Automatically pauses when a fullscreen or maximized window covers the primary display, when running on battery power, or when the screen is locked.
+- **Smart Pause (~0% CPU / 0% GPU):** Automatically pauses when a fullscreen or maximized window covers the primary display, when running on battery power, when the screen is locked, or when system CPU load / thermal pressure is high or GPU FPS drops (auto-resuming when load drops).
 - **Zero-Overhead Settings UI:** Runs silently in the system tray (Windows System Tray or Linux GTK3/AppIndicator). Left-click the tray icon (or right-click → *Open Settings...*) to open the lightweight `egui` settings window; closing it destroys the UI completely.
 - **Portable Single Binary:** Config is stored in `%APPDATA%\ChromaWall\config.toml` (Windows) or `~/.config/chromawall/config.toml` (Linux), with an optional *Start with Windows / OS* toggle in Settings.
 
@@ -83,7 +86,7 @@ sudo dpkg -r chromawall
 ```
 
 **Linux Status:**
-- **Supported on X11:** `wgpu` Vulkan rendering, all 14 4K shaders, custom WGSL/GLSL hot-reload (`~/.config/chromawall/shaders/`), dedicated GTK3/AppIndicator system tray thread, `egui` Settings UI, X11 desktop attachment behind desktop icons (`_NET_WM_WINDOW_TYPE_DESKTOP`, EWMH restacking below `nemo-desktop`, X11 SHAPE click-through), XRandR primary monitor geometry, global cursor tracking (`query_pointer`), Smart Pause (battery via `/sys/class/power_supply`, X11 screensaver lock, fullscreen/maximized occlusion), and XDG autostart (`~/.config/autostart/chromawall.desktop`).
+- **Supported on X11:** `wgpu` Vulkan rendering, all 24+ 4K shaders, custom WGSL/GLSL hot-reload (`~/.config/chromawall/shaders/`), dedicated GTK3/AppIndicator system tray thread, `egui` Settings UI, X11 desktop attachment behind desktop icons (`_NET_WM_WINDOW_TYPE_DESKTOP`, EWMH restacking below `nemo-desktop`, X11 SHAPE click-through), XRandR primary monitor geometry, global cursor tracking (`query_pointer`), Smart Pause (battery via `/sys/class/power_supply`, X11 screensaver lock, fullscreen/maximized occlusion), and XDG autostart (`~/.config/autostart/chromawall.desktop`).
 - **Remaining in `src/platform/linux.rs` (Wayland):**
   1. Attach the wallpaper window behind desktop icons via Wayland `wlr-layer-shell` (`Layer::Background`).
   2. Implement Wayland fullscreen window occlusion & D-Bus lock-screen detection for Smart Pause.
@@ -97,3 +100,15 @@ sudo dpkg -r chromawall
 - `src/ui/` — System tray controller and on-demand `egui` Settings window
 - `packaging/linux/` — Debian `.deb` packaging script, `.desktop` entry, and SVG icon
 - `packaging/windows/` — Windows 11 Inno Setup installer script (`.iss`), build script (`.ps1`), and multi-resolution `.ico` icon
+- `android/` — Native Android (`Kotlin` + `OpenGL ES 3.0` + `Jetpack Compose`) live wallpaper app (`WallpaperService`) with all 29 GLSL ES 3.00 shaders, gyroscope tilt, touch orbit, Battery Saver & high-load/thermal Smart Pause, and `.glsl`/`.frag` import
+
+### Android (Kotlin + OpenGL ES 3.0)
+Requires JDK 17 and Android SDK (`compileSdk 36`, `minSdk 26`):
+```powershell
+cd android
+.\gradlew.bat testDebugUnitTest assembleDebug
+```
+Install the generated debug APK onto a connected phone via ADB:
+```powershell
+adb install -r .\app\build\outputs\apk\debug\app-debug.apk
+```

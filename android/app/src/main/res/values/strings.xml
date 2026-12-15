@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">ChromaWall</string>
+    <string name="wallpaper_description">GPU-accelerated 3D procedural shader live wallpaper</string>
+</resources>

@@ -32,6 +32,12 @@ pub struct AppConfig {
     pub pause_on_battery: bool,
     /// Automatically pause rendering when the desktop session is locked.
     pub pause_on_lock: bool,
+    /// Automatically pause rendering when system CPU load is high or GPU FPS drops too low.
+    pub pause_on_high_load: bool,
+    /// System CPU load threshold (%) above which Smart Pause engages.
+    pub max_cpu_load_percent: u8,
+    /// Minimum acceptable wallpaper FPS before GPU overload pause triggers.
+    pub min_fps_threshold: u32,
     /// Whether the application is registered to launch at OS login.
     pub start_with_os: bool,
 }
@@ -47,6 +53,9 @@ impl Default for AppConfig {
             pause_on_fullscreen: true,
             pause_on_battery: true,
             pause_on_lock: true,
+            pause_on_high_load: true,
+            max_cpu_load_percent: 75,
+            min_fps_threshold: 15,
             start_with_os: false,
         }
     }
@@ -151,5 +160,7 @@ impl AppConfig {
         if self.fps_limit > 0 {
             self.fps_limit = self.fps_limit.clamp(10, 240);
         }
+        self.max_cpu_load_percent = self.max_cpu_load_percent.clamp(50, 95);
+        self.min_fps_threshold = self.min_fps_threshold.clamp(8, 30);
     }
 }
