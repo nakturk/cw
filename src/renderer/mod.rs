@@ -9,6 +9,7 @@
 pub mod shader;
 
 use crate::renderer::shader::{compile_shader, ShaderLanguage, ShaderUniforms};
+use bytemuck::{Pod, Zeroable};
 use std::sync::Arc;
 use winit::window::Window;
 
@@ -49,6 +50,245 @@ fn fs_blit(in: VertexOutput) -> @location(0) vec4<f32> {
 }
 "#;
 
+/// Data displayed by the optional native-resolution FPS / GPU HUD overlay.
+#[derive(Debug, Clone, Copy)]
+pub struct FpsOverlayData {
+    pub fps: f32,
+    pub gpu_load_percent: Option<f32>,
+}
+
+/// GPU uniform payload for the FPS / GPU HUD badge (96 bytes, 16-byte aligned).
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+pub(crate) struct FpsOverlayUniforms {
+    /// `[surface_w, surface_h, scale, char_count]`
+    pub(crate) layout: [f32; 4],
+    /// 20 packed glyph IDs (5 `vec4<u32>`).
+    pub(crate) chars: [[u32; 4]; 5],
+}
+
+pub(crate) const FPS_OVERLAY_WGSL: &str = r#"
+struct HudUniforms {
+    metrics: vec4<f32>,
+    chars: array<vec4<u32>, 5>,
+};
+
+@group(0) @binding(0)
+var<uniform> hud: HudUniforms;
+
+struct HudVertexOut {
+    @builtin(position) position: vec4<f32>,
+    @location(0) local_px: vec2<f32>,
+    @location(1) box_size: vec2<f32>,
+};
+
+fn hud_box_dims() -> vec4<f32> {
+    let scale = max(hud.metrics.z, 1.0);
+    let char_count = max(hud.metrics.w, 1.0);
+    let pad_x = 8.0 * scale;
+    let pad_y = 5.0 * scale;
+    let text_w = max(char_count * 6.0 - 1.0, 0.0) * scale;
+    let box_w = pad_x * 2.0 + text_w;
+    let box_h = pad_y * 2.0 + 7.0 * scale;
+    let margin = 18.0 * scale;
+    let box_left = max(hud.metrics.x - margin - box_w, 0.0);
+    let box_top = margin;
+    return vec4<f32>(box_left, box_top, box_w, box_h);
+}
+
+@vertex
+fn vs_hud(@builtin(vertex_index) vertex_index: u32) -> HudVertexOut {
+    let dims = hud_box_dims();
+    let box_left = dims.x;
+    let box_top = dims.y;
+    let box_w = dims.z;
+    let box_h = dims.w;
+
+    var corner = vec2<f32>(0.0, 0.0);
+    switch vertex_index {
+        case 0u: { corner = vec2<f32>(0.0, 0.0); }
+        case 1u: { corner = vec2<f32>(1.0, 0.0); }
+        case 2u: { corner = vec2<f32>(0.0, 1.0); }
+        case 3u: { corner = vec2<f32>(1.0, 0.0); }
+        case 4u: { corner = vec2<f32>(1.0, 1.0); }
+        default: { corner = vec2<f32>(0.0, 1.0); }
+    }
+
+    let px = box_left + corner.x * box_w;
+    let py = box_top + corner.y * box_h;
+    let surf_w = max(hud.metrics.x, 1.0);
+    let surf_h = max(hud.metrics.y, 1.0);
+
+    var out: HudVertexOut;
+    out.position = vec4<f32>(
+        (px / surf_w) * 2.0 - 1.0,
+        1.0 - (py / surf_h) * 2.0,
+        0.0,
+        1.0
+    );
+    out.local_px = corner * vec2<f32>(box_w, box_h);
+    out.box_size = vec2<f32>(box_w, box_h);
+    return out;
+}
+
+fn get_char_id(idx: i32) -> u32 {
+    let v_idx = idx / 4;
+    let lane = idx - v_idx * 4;
+    var v = vec4<u32>(0u);
+    switch v_idx {
+        case 0: { v = hud.chars[0]; }
+        case 1: { v = hud.chars[1]; }
+        case 2: { v = hud.chars[2]; }
+        case 3: { v = hud.chars[3]; }
+        case 4: { v = hud.chars[4]; }
+        default: { return 0u; }
+    }
+    switch lane {
+        case 0: { return v.x; }
+        case 1: { return v.y; }
+        case 2: { return v.z; }
+        default: { return v.w; }
+    }
+}
+
+fn pack4(r0: u32, r1: u32, r2: u32, r3: u32) -> u32 {
+    return r0 | (r1 << 5u) | (r2 << 10u) | (r3 << 15u);
+}
+
+fn pack3(r4: u32, r5: u32, r6: u32) -> u32 {
+    return r4 | (r5 << 5u) | (r6 << 10u);
+}
+
+fn glyph_bits(id: u32) -> vec2<u32> {
+    switch id {
+        case 1u:  { return vec2<u32>(pack4(0x0Eu, 0x11u, 0x13u, 0x15u), pack3(0x19u, 0x11u, 0x0Eu)); } // '0'
+        case 2u:  { return vec2<u32>(pack4(0x04u, 0x0Cu, 0x04u, 0x04u), pack3(0x04u, 0x04u, 0x0Eu)); } // '1'
+        case 3u:  { return vec2<u32>(pack4(0x0Eu, 0x11u, 0x01u, 0x06u), pack3(0x08u, 0x10u, 0x1Fu)); } // '2'
+        case 4u:  { return vec2<u32>(pack4(0x0Eu, 0x11u, 0x01u, 0x06u), pack3(0x01u, 0x11u, 0x0Eu)); } // '3'
+        case 5u:  { return vec2<u32>(pack4(0x02u, 0x06u, 0x0Au, 0x12u), pack3(0x1Fu, 0x02u, 0x02u)); } // '4'
+        case 6u:  { return vec2<u32>(pack4(0x1Fu, 0x10u, 0x1Eu, 0x01u), pack3(0x01u, 0x11u, 0x0Eu)); } // '5'
+        case 7u:  { return vec2<u32>(pack4(0x06u, 0x08u, 0x10u, 0x1Eu), pack3(0x11u, 0x11u, 0x0Eu)); } // '6'
+        case 8u:  { return vec2<u32>(pack4(0x1Fu, 0x01u, 0x02u, 0x04u), pack3(0x08u, 0x08u, 0x08u)); } // '7'
+        case 9u:  { return vec2<u32>(pack4(0x0Eu, 0x11u, 0x11u, 0x0Eu), pack3(0x11u, 0x11u, 0x0Eu)); } // '8'
+        case 10u: { return vec2<u32>(pack4(0x0Eu, 0x11u, 0x11u, 0x0Fu), pack3(0x01u, 0x02u, 0x0Cu)); } // '9'
+        case 11u: { return vec2<u32>(pack4(0x1Fu, 0x10u, 0x10u, 0x1Eu), pack3(0x10u, 0x10u, 0x10u)); } // 'F'
+        case 12u: { return vec2<u32>(pack4(0x1Eu, 0x11u, 0x11u, 0x1Eu), pack3(0x10u, 0x10u, 0x10u)); } // 'P'
+        case 13u: { return vec2<u32>(pack4(0x0Fu, 0x10u, 0x10u, 0x0Eu), pack3(0x01u, 0x01u, 0x1Eu)); } // 'S'
+        case 14u: { return vec2<u32>(pack4(0x0Eu, 0x11u, 0x10u, 0x17u), pack3(0x11u, 0x11u, 0x0Eu)); } // 'G'
+        case 15u: { return vec2<u32>(pack4(0x11u, 0x11u, 0x11u, 0x11u), pack3(0x11u, 0x11u, 0x0Eu)); } // 'U'
+        case 16u: { return vec2<u32>(pack4(0x19u, 0x1Au, 0x02u, 0x04u), pack3(0x08u, 0x0Bu, 0x13u)); } // '%'
+        case 17u: { return vec2<u32>(pack4(0x04u, 0x04u, 0x04u, 0x04u), pack3(0x04u, 0x04u, 0x04u)); } // '|'
+        case 18u: { return vec2<u32>(pack4(0x00u, 0x00u, 0x00u, 0x1Fu), pack3(0x00u, 0x00u, 0x00u)); } // '-'
+        default:  { return vec2<u32>(0u, 0u); }
+    }
+}
+
+fn sample_glyph(id: u32, col: i32, row: i32) -> f32 {
+    if id == 0u || col < 0 || col >= 5 || row < 0 || row >= 7 {
+        return 0.0;
+    }
+    let b = glyph_bits(id);
+    var row_bits = 0u;
+    if row < 4 {
+        row_bits = (b.x >> (u32(row) * 5u)) & 31u;
+    } else {
+        row_bits = (b.y >> (u32(row - 4) * 5u)) & 31u;
+    }
+    let bit = (row_bits >> u32(4 - col)) & 1u;
+    return select(0.0, 1.0, bit != 0u);
+}
+
+@fragment
+fn fs_hud(in: HudVertexOut) -> @location(0) vec4<f32> {
+    let scale = max(hud.metrics.z, 1.0);
+    let char_count = i32(hud.metrics.w + 0.5);
+    let pad_x = 8.0 * scale;
+    let pad_y = 5.0 * scale;
+
+    // Rounded pill SDF in local pixel coordinates.
+    let half_size = in.box_size * 0.5;
+    let radius = min(5.0 * scale, min(half_size.x, half_size.y));
+    let p = abs(in.local_px - half_size) - (half_size - vec2<f32>(radius));
+    let dist = length(max(p, vec2<f32>(0.0))) + min(max(p.x, p.y), 0.0) - radius;
+
+    let bg_alpha = 1.0 - smoothstep(-0.75, 0.75, dist);
+    if bg_alpha <= 0.001 {
+        discard;
+    }
+
+    let border_alpha = (1.0 - smoothstep(0.0, 1.4, abs(dist + 0.6))) * 0.35;
+    var color = vec3<f32>(0.05, 0.06, 0.09);
+    var alpha = 0.74 * bg_alpha;
+
+    // Mix subtle border highlight.
+    color = mix(color, vec3<f32>(0.45, 0.85, 0.75), border_alpha);
+
+    // Sample 5x7 glyph bitmap inside padded text region.
+    let gx = floor((in.local_px.x - pad_x) / scale);
+    let gy = floor((in.local_px.y - pad_y) / scale);
+    let ix = i32(gx);
+    let iy = i32(gy);
+
+    if ix >= 0 && iy >= 0 && iy < 7 {
+        let char_idx = ix / 6;
+        let col = ix - char_idx * 6;
+        if char_idx < char_count && col < 5 {
+            let id = get_char_id(char_idx);
+            if sample_glyph(id, col, iy) > 0.5 {
+                let text_col = select(
+                    vec3<f32>(0.92, 0.96, 0.98),
+                    vec3<f32>(0.45, 0.92, 0.72),
+                    id == 17u
+                );
+                color = text_col;
+                alpha = 0.98 * bg_alpha;
+            }
+        }
+    }
+
+    return vec4<f32>(color, alpha);
+}
+"#;
+
+fn char_to_glyph_id(ch: u8) -> u32 {
+    match ch {
+        b'0'..=b'9' => (ch - b'0' + 1) as u32,
+        b'F' => 11,
+        b'P' => 12,
+        b'S' => 13,
+        b'G' => 14,
+        b'U' => 15,
+        b'%' => 16,
+        b'|' => 17,
+        b'-' => 18,
+        _ => 0,
+    }
+}
+
+pub(crate) fn encode_fps_overlay_chars(data: FpsOverlayData) -> (usize, [[u32; 4]; 5]) {
+    let fps_text = if data.fps <= 0.1 {
+        "--".to_string()
+    } else {
+        format!("{}", (data.fps.round() as u32).min(999))
+    };
+
+    let text = match data.gpu_load_percent {
+        Some(gpu) => {
+            let gpu_pct = (gpu.round().clamp(0.0, 100.0)) as u32;
+            format!("{fps_text} FPS | GPU {gpu_pct}%")
+        }
+        None => format!("{fps_text} FPS"),
+    };
+
+    let mut chars = [[0u32; 4]; 5];
+    let bytes = text.as_bytes();
+    let count = bytes.len().min(20);
+    for (i, &b) in bytes.iter().take(count).enumerate() {
+        chars[i / 4][i % 4] = char_to_glyph_id(b);
+    }
+    (count, chars)
+}
+
 /// Shared GPU context holding the `wgpu` instance, adapter, device, and queue.
 pub struct GpuContext {
     pub instance: wgpu::Instance,
@@ -78,6 +318,9 @@ pub struct WallpaperRenderer {
     blit_pipeline: wgpu::RenderPipeline,
     blit_bind_group_layout: wgpu::BindGroupLayout,
     blit_sampler: wgpu::Sampler,
+    hud_buffer: wgpu::Buffer,
+    hud_bind_group: wgpu::BindGroup,
+    hud_pipeline: wgpu::RenderPipeline,
     scaled_target: Option<ScaledTarget>,
     render_scale: f32,
 }
@@ -290,6 +533,82 @@ impl WallpaperRenderer {
                 cache: None,
             });
 
+        // Native-resolution FPS / GPU HUD overlay pipeline (zero overhead when disabled).
+        let hud_buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("FPS Overlay Uniform Buffer"),
+            size: std::mem::size_of::<FpsOverlayUniforms>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
+        let hud_bind_group_layout =
+            gpu.device
+                .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                    label: Some("FPS Overlay Bind Group Layout"),
+                    entries: &[wgpu::BindGroupLayoutEntry {
+                        binding: 0,
+                        visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Uniform,
+                            has_dynamic_offset: false,
+                            min_binding_size: None,
+                        },
+                        count: None,
+                    }],
+                });
+
+        let hud_bind_group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("FPS Overlay Bind Group"),
+            layout: &hud_bind_group_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: hud_buffer.as_entire_binding(),
+            }],
+        });
+
+        let hud_module = gpu
+            .device
+            .create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("FPS Overlay Shader"),
+                source: wgpu::ShaderSource::Wgsl(FPS_OVERLAY_WGSL.into()),
+            });
+
+        let hud_pipeline_layout =
+            gpu.device
+                .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                    label: Some("FPS Overlay Pipeline Layout"),
+                    bind_group_layouts: &[&hud_bind_group_layout],
+                    push_constant_ranges: &[],
+                });
+
+        let hud_pipeline = gpu
+            .device
+            .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("FPS Overlay Pipeline"),
+                layout: Some(&hud_pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &hud_module,
+                    entry_point: Some("vs_hud"),
+                    buffers: &[],
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &hud_module,
+                    entry_point: Some("fs_hud"),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format,
+                        blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                }),
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                multiview: None,
+                cache: None,
+            });
+
         let mut renderer = Self {
             surface,
             surface_config,
@@ -300,6 +619,9 @@ impl WallpaperRenderer {
             blit_pipeline,
             blit_bind_group_layout,
             blit_sampler,
+            hud_buffer,
+            hud_bind_group,
+            hud_pipeline,
             scaled_target: None,
             render_scale: render_scale.clamp(0.5, 1.0),
         };
@@ -463,12 +785,13 @@ impl WallpaperRenderer {
         Ok(())
     }
 
-    /// Renders a single frame of the active procedural shader.
+    /// Renders a single frame of the active procedural shader and optional FPS / GPU HUD overlay.
     pub fn render(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         uniforms: ShaderUniforms,
+        fps_overlay: Option<FpsOverlayData>,
     ) -> Result<(), wgpu::SurfaceError> {
         let Some(pipeline) = &self.shader_pipeline else {
             return Ok(());
@@ -549,13 +872,90 @@ impl WallpaperRenderer {
             pass.draw(0..3, 0..1);
         }
 
+        if let Some(overlay) = fps_overlay {
+            let (surf_w, surf_h) = self.surface_size();
+            let scale = ((surf_h as f32) / 540.0).round().clamp(2.0, 4.0);
+            let (char_count, chars) = encode_fps_overlay_chars(overlay);
+            let hud_uniforms = FpsOverlayUniforms {
+                layout: [surf_w as f32, surf_h as f32, scale, char_count as f32],
+                chars,
+            };
+            queue.write_buffer(&self.hud_buffer, 0, bytemuck::bytes_of(&hud_uniforms));
+
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Wallpaper FPS Overlay Pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &surface_view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            pass.set_pipeline(&self.hud_pipeline);
+            pass.set_bind_group(0, &self.hud_bind_group, &[]);
+            pass.draw(0..6, 0..1);
+        }
+
         queue.submit(std::iter::once(encoder.finish()));
         output.present();
         Ok(())
     }
 
-    /// Reconfigures the swapchain after a `SurfaceError::Lost` or `Outdated` event.
-    pub fn reconfigure(&self, device: &wgpu::Device) {
+    /// Reconfigures the swapchain after a `SurfaceError::Lost` or `Outdated` event,
+    /// syncing dimensions from the live window size.
+    pub fn reconfigure(&mut self, device: &wgpu::Device, width: u32, height: u32) {
+        if width == 0 || height == 0 {
+            return;
+        }
+        let size_changed =
+            self.surface_config.width != width || self.surface_config.height != height;
+        self.surface_config.width = width;
+        self.surface_config.height = height;
         self.surface.configure(device, &self.surface_config);
+        if size_changed {
+            self.rebuild_scaled_target(device);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fps_overlay_wgsl_validates_with_naga() {
+        let module = naga::front::wgsl::parse_str(FPS_OVERLAY_WGSL)
+            .expect("FPS_OVERLAY_WGSL should parse");
+        let mut validator = naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::default(),
+        );
+        validator
+            .validate(&module)
+            .expect("FPS_OVERLAY_WGSL should validate");
+    }
+
+    #[test]
+    fn encode_fps_overlay_formats_with_and_without_gpu() {
+        let (len_with_gpu, chars_with_gpu) = encode_fps_overlay_chars(FpsOverlayData {
+            fps: 59.8,
+            gpu_load_percent: Some(24.4),
+        });
+        assert_eq!(len_with_gpu, "60 FPS | GPU 24%".len());
+        assert_eq!(chars_with_gpu[0][0], char_to_glyph_id(b'6'));
+        assert_eq!(chars_with_gpu[0][1], char_to_glyph_id(b'0'));
+
+        let (len_no_gpu, chars_no_gpu) = encode_fps_overlay_chars(FpsOverlayData {
+            fps: 0.0,
+            gpu_load_percent: None,
+        });
+        assert_eq!(len_no_gpu, "-- FPS".len());
+        assert_eq!(chars_no_gpu[0][0], char_to_glyph_id(b'-'));
+        assert_eq!(chars_no_gpu[0][1], char_to_glyph_id(b'-'));
     }
 }

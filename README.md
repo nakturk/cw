@@ -2,6 +2,20 @@
 
 Ultra-lightweight **4K GPU-accelerated procedural shader live wallpaper** for **Windows 11** and **Linux (X11)**, built in **Rust + `wgpu`** (with Wayland `wlr-layer-shell` support planned).
 
+## Screenshots
+
+| *Aurora Borealis* (with live FPS / GPU HUD overlay) | *Planet Earth 3D* |
+| :---: | :---: |
+| ![Aurora Borealis](docs/screenshots/aurora.png) | ![Planet Earth 3D](docs/screenshots/earth_3d.png) |
+| *Cyberpunk Megacity 3D* | *Event Horizon* |
+| ![Cyberpunk Megacity 3D](docs/screenshots/cyber_city.png) | ![Event Horizon](docs/screenshots/black_hole.png) |
+| *Mandelbulb Fractal 3D* | *Neon Superbike 3D* |
+| ![Mandelbulb Fractal 3D](docs/screenshots/mandelbulb.png) | ![Neon Superbike 3D](docs/screenshots/neon_moto_3d.png) |
+
+### Settings & Live Diagnostics
+
+<img src="docs/screenshots/settings.png" width="520" alt="ChromaWall Settings UI" />
+
 ## Key Features
 - **Pure GPU Rendering (Near-0% CPU):** Uses `wgpu` (DirectX 12 on Windows 11, Vulkan on Linux) with a single full-screen triangle draw call and 48-byte uniform upload per frame.
 - **4K Resolution & GPU Scaling:** Native 4K (`3840x2160`) direct rendering, plus optional 50% / 75% internal render scale with hardware bilinear upscaling to reduce GPU load.
@@ -13,7 +27,8 @@ Ultra-lightweight **4K GPU-accelerated procedural shader live wallpaper** for **
   - *Floating Monoliths 3D*, *Molten Planet Core 3D*, *Infinite Fractal Temple 3D*, *Bioluminescent Jellyfish 3D*, *Liquid Chrome Knot 3D*
   - *Planet Earth 3D*, *Neon Superbike 3D*, *Desert 4x4 Overland 3D*, *Black Stallion 3D*, *Nokia 3D*
 - **Custom WGSL & Shadertoy-Compatible GLSL + Hot-Reload:** Drop `.wgsl`, `.glsl`, or `.frag` files into `%APPDATA%\ChromaWall\shaders\` (Windows) or `~/.config/chromawall/shaders/` (Linux) — edits are detected and hot-reloaded automatically without restarting.
-- **Smart Pause (~0% CPU / 0% GPU):** Automatically pauses when a fullscreen or maximized window covers the primary display, when running on battery power, when the screen is locked, or when system CPU load / thermal pressure is high or GPU FPS drops (auto-resuming when load drops).
+- **Smart Pause (~0% CPU / 0% GPU):** Automatically pauses when a fullscreen or maximized window covers the primary display, when running on battery power, when the screen is locked, or when system GPU utilization, CPU load, or GPU FPS crosses configurable thresholds (with hysteresis & cooldown auto-resume).
+- **Optional On-Wallpaper FPS / GPU HUD:** Toggleable lightweight native-resolution overlay displaying live FPS and GPU utilization directly on the wallpaper.
 - **Zero-Overhead Settings UI:** Runs silently in the system tray (Windows System Tray or Linux GTK3/AppIndicator). Left-click the tray icon (or right-click → *Open Settings...*) to open the lightweight `egui` settings window; closing it destroys the UI completely.
 - **Portable Single Binary:** Config is stored in `%APPDATA%\ChromaWall\config.toml` (Windows) or `~/.config/chromawall/config.toml` (Linux), with an optional *Start with Windows / OS* toggle in Settings.
 

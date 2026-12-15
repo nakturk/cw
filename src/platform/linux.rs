@@ -12,8 +12,11 @@ use crate::config::APP_NAME;
 use crate::platform::{MonitorRect, PausePolicy, PauseReason, PlatformHost};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::cell::Cell;
+use std::ffi::{c_char, c_int, c_uint, c_void};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::ptr;
+use std::time::Instant;
 use winit::window::Window;
 use x11rb::connection::Connection;
 use x11rb::protocol::randr;
@@ -47,6 +50,154 @@ x11rb::atom_manager! {
     }
 }
 
+const RTLD_LAZY: c_int = 0x0001;
+const NVML_SUCCESS: c_int = 0;
+
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+struct NvmlUtilization {
+    gpu: c_uint,
+    memory: c_uint,
+}
+
+type NvmlInitFn = unsafe extern "C" fn() -> c_int;
+type NvmlShutdownFn = unsafe extern "C" fn() -> c_int;
+type NvmlDeviceGetCountFn = unsafe extern "C" fn(*mut c_uint) -> c_int;
+type NvmlDeviceGetHandleByIndexFn = unsafe extern "C" fn(c_uint, *mut *mut c_void) -> c_int;
+type NvmlDeviceGetUtilizationRatesFn =
+    unsafe extern "C" fn(*mut c_void, *mut NvmlUtilization) -> c_int;
+
+unsafe extern "C" {
+    fn dlopen(filename: *const c_char, flags: c_int) -> *mut c_void;
+    fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
+    fn dlclose(handle: *mut c_void) -> c_int;
+}
+
+/// Lightweight dynamic NVML loader (`libnvidia-ml.so.1`) for NVIDIA GPU utilization sampling.
+struct NvmlMonitor {
+    lib_handle: *mut c_void,
+    shutdown_fn: NvmlShutdownFn,
+    get_utilization_fn: NvmlDeviceGetUtilizationRatesFn,
+    devices: Vec<*mut c_void>,
+}
+
+impl NvmlMonitor {
+    unsafe fn load_symbol<T>(handle: *mut c_void, name: &[u8]) -> Option<T> {
+        let sym = unsafe { dlsym(handle, name.as_ptr() as *const c_char) };
+        if sym.is_null() {
+            return None;
+        }
+        Some(unsafe { std::mem::transmute_copy(&sym) })
+    }
+
+    fn try_init() -> Option<Self> {
+        unsafe {
+            let mut handle = dlopen(c"libnvidia-ml.so.1".as_ptr(), RTLD_LAZY);
+            if handle.is_null() {
+                handle = dlopen(c"libnvidia-ml.so".as_ptr(), RTLD_LAZY);
+            }
+            if handle.is_null() {
+                return None;
+            }
+
+            let init_fn: NvmlInitFn = match Self::load_symbol(handle, b"nvmlInit_v2\0") {
+                Some(f) => f,
+                None => {
+                    dlclose(handle);
+                    return None;
+                }
+            };
+            let shutdown_fn: NvmlShutdownFn = match Self::load_symbol(handle, b"nvmlShutdown\0") {
+                Some(f) => f,
+                None => {
+                    dlclose(handle);
+                    return None;
+                }
+            };
+            let get_count_fn: NvmlDeviceGetCountFn =
+                match Self::load_symbol(handle, b"nvmlDeviceGetCount_v2\0") {
+                    Some(f) => f,
+                    None => {
+                        dlclose(handle);
+                        return None;
+                    }
+                };
+            let get_handle_fn: NvmlDeviceGetHandleByIndexFn =
+                match Self::load_symbol(handle, b"nvmlDeviceGetHandleByIndex_v2\0") {
+                    Some(f) => f,
+                    None => {
+                        dlclose(handle);
+                        return None;
+                    }
+                };
+            let get_utilization_fn: NvmlDeviceGetUtilizationRatesFn =
+                match Self::load_symbol(handle, b"nvmlDeviceGetUtilizationRates\0") {
+                    Some(f) => f,
+                    None => {
+                        dlclose(handle);
+                        return None;
+                    }
+                };
+
+            if init_fn() != NVML_SUCCESS {
+                dlclose(handle);
+                return None;
+            }
+
+            let mut count: c_uint = 0;
+            if get_count_fn(&mut count) != NVML_SUCCESS || count == 0 {
+                let _ = shutdown_fn();
+                dlclose(handle);
+                return None;
+            }
+
+            let mut devices = Vec::with_capacity(count as usize);
+            for i in 0..count {
+                let mut dev: *mut c_void = ptr::null_mut();
+                if get_handle_fn(i, &mut dev) == NVML_SUCCESS && !dev.is_null() {
+                    devices.push(dev);
+                }
+            }
+
+            if devices.is_empty() {
+                let _ = shutdown_fn();
+                dlclose(handle);
+                return None;
+            }
+
+            log::info!("Initialized NVML GPU utilization monitor ({} GPU(s))", devices.len());
+            Some(Self {
+                lib_handle: handle,
+                shutdown_fn,
+                get_utilization_fn,
+                devices,
+            })
+        }
+    }
+
+    fn sample_max_gpu_percent(&self) -> Option<f32> {
+        let mut max_util: Option<f32> = None;
+        for &dev in &self.devices {
+            let mut util = NvmlUtilization::default();
+            let rc = unsafe { (self.get_utilization_fn)(dev, &mut util) };
+            if rc == NVML_SUCCESS {
+                let val = (util.gpu as f32).clamp(0.0, 100.0);
+                max_util = Some(max_util.map_or(val, |m| m.max(val)));
+            }
+        }
+        max_util
+    }
+}
+
+impl Drop for NvmlMonitor {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = (self.shutdown_fn)();
+            dlclose(self.lib_handle);
+        }
+    }
+}
+
 struct X11State {
     conn: RustConnection,
     screen_num: usize,
@@ -59,6 +210,8 @@ pub struct LinuxPlatformHost {
     is_wayland: bool,
     x11: Option<X11State>,
     prev_cpu_times: Cell<Option<(u64, u64)>>,
+    nvml: Option<NvmlMonitor>,
+    prev_intel_rc6: Cell<Option<(u64, Instant)>>,
 }
 
 impl LinuxPlatformHost {
@@ -86,10 +239,14 @@ impl LinuxPlatformHost {
             None
         };
 
+        let nvml = NvmlMonitor::try_init();
+
         Self {
             is_wayland,
             x11,
             prev_cpu_times: Cell::new(None),
+            nvml,
+            prev_intel_rc6: Cell::new(None),
         }
     }
 
@@ -335,6 +492,63 @@ impl LinuxPlatformHost {
         }
 
         false
+    }
+
+    fn sample_amd_sysfs_gpu_percent() -> Option<f32> {
+        let Ok(entries) = fs::read_dir("/sys/class/drm") else {
+            return None;
+        };
+        let mut max_util: Option<f32> = None;
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let name_str = name.to_string_lossy();
+            if !name_str.starts_with("card") || name_str.contains('-') {
+                continue;
+            }
+            let busy_path = entry.path().join("device/gpu_busy_percent");
+            if let Ok(content) = fs::read_to_string(busy_path) {
+                if let Ok(val) = content.trim().parse::<f32>() {
+                    let clamped = val.clamp(0.0, 100.0);
+                    max_util = Some(max_util.map_or(clamped, |m| m.max(clamped)));
+                }
+            }
+        }
+        max_util
+    }
+
+    fn read_intel_rc6_residency_ms() -> Option<u64> {
+        let Ok(entries) = fs::read_dir("/sys/class/drm") else {
+            return None;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let name_str = name.to_string_lossy();
+            if !name_str.starts_with("card") || name_str.contains('-') {
+                continue;
+            }
+            for rel in ["gt/gt0/rc6_residency_ms", "power/rc6_residency_ms"] {
+                let path = entry.path().join(rel);
+                if let Ok(content) = fs::read_to_string(path) {
+                    if let Ok(ms) = content.trim().parse::<u64>() {
+                        return Some(ms);
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    fn sample_intel_gpu_percent(&self) -> Option<f32> {
+        let rc6_ms = Self::read_intel_rc6_residency_ms()?;
+        let now = Instant::now();
+        let prev = self.prev_intel_rc6.replace(Some((rc6_ms, now)))?;
+        let wall_ms = now.duration_since(prev.1).as_secs_f64() * 1000.0;
+        if wall_ms < 1.0 {
+            return None;
+        }
+        let delta_rc6 = rc6_ms.saturating_sub(prev.0) as f64;
+        let busy_pct = (1.0 - (delta_rc6 / wall_ms)) * 100.0;
+        Some((busy_pct as f32).clamp(0.0, 100.0))
     }
 }
 
@@ -678,5 +892,28 @@ impl PlatformHost for LinuxPlatformHost {
         let idle_delta = cur.0.saturating_sub(prev.0);
         let busy_delta = total_delta.saturating_sub(idle_delta);
         Some(((busy_delta as f32 / total_delta as f32) * 100.0).clamp(0.0, 100.0))
+    }
+
+    fn sample_gpu_load_percent(&self) -> Option<f32> {
+        let nvml_util = self.nvml.as_ref().and_then(|n| n.sample_max_gpu_percent());
+        let amd_util = Self::sample_amd_sysfs_gpu_percent();
+        match (nvml_util, amd_util) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (Some(a), None) | (None, Some(a)) => Some(a),
+            (None, None) => self.sample_intel_gpu_percent(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gpu_load_sampling_returns_valid_range_or_none() {
+        let host = LinuxPlatformHost::new();
+        if let Some(pct) = host.sample_gpu_load_percent() {
+            assert!((0.0..=100.0).contains(&pct), "out of range GPU %: {pct}");
+        }
     }
 }

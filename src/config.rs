@@ -36,8 +36,14 @@ pub struct AppConfig {
     pub pause_on_high_load: bool,
     /// System CPU load threshold (%) above which Smart Pause engages.
     pub max_cpu_load_percent: u8,
+    /// System GPU utilization threshold (%) above which Smart Pause engages.
+    pub max_gpu_load_percent: u8,
+    /// System GPU utilization threshold (%) below which Smart Pause resumes.
+    pub gpu_resume_load_percent: u8,
     /// Minimum acceptable wallpaper FPS before GPU overload pause triggers.
     pub min_fps_threshold: u32,
+    /// Whether to render a lightweight FPS / GPU overlay directly on the wallpaper.
+    pub show_fps: bool,
     /// Whether the application is registered to launch at OS login.
     pub start_with_os: bool,
 }
@@ -55,7 +61,10 @@ impl Default for AppConfig {
             pause_on_lock: true,
             pause_on_high_load: true,
             max_cpu_load_percent: 75,
+            max_gpu_load_percent: 85,
+            gpu_resume_load_percent: 65,
             min_fps_threshold: 15,
+            show_fps: false,
             start_with_os: false,
         }
     }
@@ -161,6 +170,35 @@ impl AppConfig {
             self.fps_limit = self.fps_limit.clamp(10, 240);
         }
         self.max_cpu_load_percent = self.max_cpu_load_percent.clamp(50, 95);
+        self.max_gpu_load_percent = self.max_gpu_load_percent.clamp(40, 98);
+        let max_resume = self.max_gpu_load_percent.saturating_sub(5).max(20);
+        self.gpu_resume_load_percent = self.gpu_resume_load_percent.clamp(20, max_resume);
         self.min_fps_threshold = self.min_fps_threshold.clamp(8, 30);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gpu_thresholds_defaults_and_sanitize() {
+        let mut cfg = AppConfig::default();
+        assert_eq!(cfg.max_gpu_load_percent, 85);
+        assert_eq!(cfg.gpu_resume_load_percent, 65);
+        assert!(!cfg.show_fps);
+
+        cfg.max_gpu_load_percent = 50;
+        cfg.gpu_resume_load_percent = 90;
+        cfg.sanitize();
+        assert_eq!(cfg.max_gpu_load_percent, 50);
+        assert_eq!(cfg.gpu_resume_load_percent, 45);
+        assert!(cfg.gpu_resume_load_percent <= cfg.max_gpu_load_percent - 5);
+
+        cfg.max_gpu_load_percent = 10;
+        cfg.gpu_resume_load_percent = 5;
+        cfg.sanitize();
+        assert_eq!(cfg.max_gpu_load_percent, 40);
+        assert_eq!(cfg.gpu_resume_load_percent, 20);
     }
 }

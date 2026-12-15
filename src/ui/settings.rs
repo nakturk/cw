@@ -23,6 +23,7 @@ pub struct SettingsStatus<'a> {
     pub pause_reason: PauseReason,
     pub measured_fps: f32,
     pub cpu_load_percent: Option<f32>,
+    pub gpu_load_percent: Option<f32>,
     pub last_shader_error: Option<&'a str>,
 }
 
@@ -41,6 +42,7 @@ pub struct SettingsWindow {
     window: Arc<Window>,
     surface: wgpu::Surface<'static>,
     surface_config: wgpu::SurfaceConfiguration,
+    surface_dirty: bool,
     egui_ctx: egui::Context,
     egui_state: egui_winit::State,
     egui_renderer: egui_wgpu::Renderer,
@@ -51,7 +53,7 @@ impl SettingsWindow {
     pub fn open(event_loop: &ActiveEventLoop, gpu: &Arc<GpuContext>) -> Result<Self, String> {
         let attrs = Window::default_attributes()
             .with_title(format!("{APP_NAME} Settings"))
-            .with_inner_size(LogicalSize::new(560.0, 620.0))
+            .with_inner_size(LogicalSize::new(560.0, 690.0))
             .with_min_inner_size(LogicalSize::new(460.0, 500.0))
             .with_resizable(true);
 
@@ -104,6 +106,7 @@ impl SettingsWindow {
             window,
             surface,
             surface_config,
+            surface_dirty: false,
             egui_ctx,
             egui_state,
             egui_renderer,
@@ -131,16 +134,22 @@ impl SettingsWindow {
     }
 
     /// Forwards a `winit::event::WindowEvent` to `egui-winit`.
-    pub fn handle_event(&mut self, event: &WindowEvent, device: &wgpu::Device) {
+    pub fn handle_event(&mut self, event: &WindowEvent) {
+        let mut resized = false;
         if let WindowEvent::Resized(new_size) = event {
-            if new_size.width > 0 && new_size.height > 0 {
+            if new_size.width > 0
+                && new_size.height > 0
+                && (self.surface_config.width != new_size.width
+                    || self.surface_config.height != new_size.height)
+            {
                 self.surface_config.width = new_size.width;
                 self.surface_config.height = new_size.height;
-                self.surface.configure(device, &self.surface_config);
+                self.surface_dirty = true;
+                resized = true;
             }
         }
         let response = self.egui_state.on_window_event(&self.window, event);
-        if response.repaint {
+        if response.repaint || resized {
             self.window.request_redraw();
         }
     }
@@ -177,10 +186,23 @@ impl SettingsWindow {
             pixels_per_point: self.window.scale_factor() as f32,
         };
 
+        if self.surface_dirty {
+            if self.surface_config.width > 0 && self.surface_config.height > 0 {
+                self.surface.configure(&gpu.device, &self.surface_config);
+            }
+            self.surface_dirty = false;
+        }
+
         let output = match self.surface.get_current_texture() {
             Ok(frame) => frame,
             Err(wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) => {
-                self.surface.configure(&gpu.device, &self.surface_config);
+                let size = self.window.inner_size();
+                if size.width > 0 && size.height > 0 {
+                    self.surface_config.width = size.width;
+                    self.surface_config.height = size.height;
+                    self.surface.configure(&gpu.device, &self.surface_config);
+                }
+                self.surface_dirty = false;
                 return actions;
             }
             Err(err) => {
@@ -246,7 +268,7 @@ impl SettingsWindow {
     }
 
     /// Lays out all Settings panels and controls.
-    fn build_ui(
+    pub(crate) fn build_ui(
         ctx: &egui::Context,
         config: &mut AppConfig,
         shaders: &[ShaderEntry],
@@ -254,8 +276,11 @@ impl SettingsWindow {
         actions: &mut SettingsUiActions,
     ) {
         egui::CentralPanel::default().show(ctx, |ui| {
-            // Header + Live GPU Status
-            ui.horizontal(|ui| {
+            egui::ScrollArea::vertical()
+                .id_salt("settings_panel_scroll")
+                .show(ui, |ui| {
+                    // Header + Live GPU Status
+                    ui.horizontal(|ui| {
                 ui.heading(format!("{APP_NAME} — 4K GPU Live Wallpaper"));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let btn_label = if config.manual_pause {
@@ -298,11 +323,17 @@ impl SettingsWindow {
                 } else {
                     format!("{:.0}", status.measured_fps)
                 };
+                let gpu_text = status
+                    .gpu_load_percent
+                    .map(|g| format!("{g:.0}%"))
+                    .unwrap_or_else(|| "--".to_string());
                 let cpu_text = status
                     .cpu_load_percent
                     .map(|c| format!("{c:.0}%"))
                     .unwrap_or_else(|| "--".to_string());
-                ui.small(format!("Live Load: {fps_text} FPS | System CPU: {cpu_text}"));
+                ui.small(format!(
+                    "Live Load: {fps_text} FPS | GPU: {gpu_text} | CPU: {cpu_text}"
+                ));
             });
 
             // Show shader compilation error banner if a custom shader failed to compile.
@@ -425,6 +456,16 @@ impl SettingsWindow {
                 }
             });
 
+            if ui
+                .checkbox(
+                    &mut config.show_fps,
+                    "Show FPS / GPU overlay on wallpaper",
+                )
+                .changed()
+            {
+                actions.config_changed = true;
+            }
+
             ui.add_space(8.0);
             ui.separator();
             ui.add_space(6.0);
@@ -463,7 +504,7 @@ impl SettingsWindow {
             if ui
                 .checkbox(
                     &mut config.pause_on_high_load,
-                    "Pause automatically when system load is high or GPU FPS drops",
+                    "Pause automatically when GPU/CPU load is high or FPS drops",
                 )
                 .changed()
             {
@@ -471,6 +512,29 @@ impl SettingsWindow {
             }
             if config.pause_on_high_load {
                 ui.indent("high_load_thresholds", |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label("Max GPU Load:");
+                        let mut gpu_limit = config.max_gpu_load_percent as u32;
+                        if ui
+                            .add(egui::Slider::new(&mut gpu_limit, 40..=98).suffix("%"))
+                            .changed()
+                        {
+                            config.max_gpu_load_percent = gpu_limit as u8;
+                            actions.config_changed = true;
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("GPU Resume Load:");
+                        let max_resume = config.max_gpu_load_percent.saturating_sub(5).max(20) as u32;
+                        let mut gpu_resume = (config.gpu_resume_load_percent as u32).clamp(20, max_resume);
+                        if ui
+                            .add(egui::Slider::new(&mut gpu_resume, 20..=max_resume).suffix("%"))
+                            .changed()
+                        {
+                            config.gpu_resume_load_percent = gpu_resume as u8;
+                            actions.config_changed = true;
+                        }
+                    });
                     ui.horizontal(|ui| {
                         ui.label("Max CPU Load:");
                         let mut cpu_limit = config.max_cpu_load_percent as u32;
@@ -505,6 +569,7 @@ impl SettingsWindow {
                 actions.toggle_autostart = Some(config.start_with_os);
                 actions.config_changed = true;
             }
+                });
         });
     }
 }

@@ -44,8 +44,12 @@ pub enum PauseReason {
     OnBattery,
     /// The desktop session is locked or switched away from the default desktop.
     SessionLocked,
-    /// System CPU load is sustained high or GPU FPS dropped below threshold.
-    HighSystemLoad,
+    /// System GPU utilization is sustained above the configured threshold.
+    HighGpuLoad,
+    /// System CPU load is sustained above the configured threshold.
+    HighCpuLoad,
+    /// Wallpaper GPU frame rate dropped below the minimum threshold.
+    LowGpuFps,
 }
 
 impl PauseReason {
@@ -62,7 +66,9 @@ impl PauseReason {
             PauseReason::FullscreenOrMaximized => "Paused (Fullscreen / Maximized Window)",
             PauseReason::OnBattery => "Paused (Battery Power)",
             PauseReason::SessionLocked => "Paused (Screen Locked)",
-            PauseReason::HighSystemLoad => "Paused (High System / GPU Load)",
+            PauseReason::HighGpuLoad => "Paused (High GPU Load)",
+            PauseReason::HighCpuLoad => "Paused (High CPU Load)",
+            PauseReason::LowGpuFps => "Paused (Low GPU FPS)",
         }
     }
 }
@@ -101,6 +107,11 @@ pub trait PlatformHost {
 
     /// Samples aggregate OS CPU utilization `[0.0..100.0]` since the previous call.
     fn sample_cpu_load_percent(&self) -> Option<f32> {
+        None
+    }
+
+    /// Samples aggregate OS GPU utilization `[0.0..100.0]`.
+    fn sample_gpu_load_percent(&self) -> Option<f32> {
         None
     }
 }

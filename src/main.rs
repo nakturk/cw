@@ -14,14 +14,16 @@ mod config;
 mod performance;
 mod platform;
 mod renderer;
+#[cfg(test)]
+mod screenshots;
 mod shaders;
 mod ui;
 
 use crate::config::{AppConfig, AppPaths, APP_NAME};
-use crate::performance::{PerformanceGuard, PerformancePolicy};
+use crate::performance::{PerformanceGuard, PerformancePolicy, ThrottleReason};
 use crate::platform::{create_platform_host, MonitorRect, PausePolicy, PauseReason, PlatformHost};
 use crate::renderer::shader::ShaderUniforms;
-use crate::renderer::{GpuContext, WallpaperRenderer};
+use crate::renderer::{FpsOverlayData, GpuContext, WallpaperRenderer};
 use crate::shaders::{discover_shaders, ShaderEntry};
 use crate::ui::settings::{SettingsStatus, SettingsWindow};
 use crate::ui::tray::{TrayAction, TrayController};
@@ -188,10 +190,15 @@ impl ChromaWallApp {
         }
     }
 
-    /// Evaluates manual pause, OS Smart Pause, and CPU/GPU performance guard policies.
+    /// Evaluates manual pause, OS Smart Pause, and GPU/CPU performance guard policies.
     fn update_pause_state(&mut self) {
         let now = Instant::now();
         let new_reason = if self.config.manual_pause {
+            if self.settings_window.is_some() {
+                let cpu_load = self.platform.sample_cpu_load_percent();
+                let gpu_load = self.platform.sample_gpu_load_percent();
+                self.perf_guard.record_system_load(cpu_load, gpu_load);
+            }
             PauseReason::Manual
         } else {
             let mut ignored: Vec<&Window> = Vec::with_capacity(2);
@@ -210,29 +217,45 @@ impl ChromaWallApp {
                 &ignored,
             );
             if os_reason.is_paused() {
+                if self.settings_window.is_some() {
+                    let cpu_load = self.platform.sample_cpu_load_percent();
+                    let gpu_load = self.platform.sample_gpu_load_percent();
+                    self.perf_guard.record_system_load(cpu_load, gpu_load);
+                }
                 os_reason
             } else {
-                let cpu_load = self.platform.sample_cpu_load_percent();
+                let (cpu_load, gpu_load) =
+                    if self.config.pause_on_high_load || self.settings_window.is_some() || self.config.show_fps {
+                        (
+                            self.platform.sample_cpu_load_percent(),
+                            self.platform.sample_gpu_load_percent(),
+                        )
+                    } else {
+                        (None, None)
+                    };
                 let is_rendering_active = self.pause_reason == PauseReason::Active;
                 let min_fps = if self.config.fps_limit > 0 {
                     (self.config.min_fps_threshold as f32).min(self.config.fps_limit as f32 * 0.75)
                 } else {
                     self.config.min_fps_threshold as f32
                 };
-                let throttled = self.perf_guard.evaluate(
+                match self.perf_guard.evaluate(
                     PerformancePolicy {
                         enabled: self.config.pause_on_high_load,
                         max_cpu_percent: self.config.max_cpu_load_percent as f32,
+                        max_gpu_percent: self.config.max_gpu_load_percent as f32,
+                        gpu_resume_percent: self.config.gpu_resume_load_percent as f32,
                         min_fps,
                     },
                     cpu_load,
+                    gpu_load,
                     is_rendering_active,
                     now,
-                );
-                if throttled {
-                    PauseReason::HighSystemLoad
-                } else {
-                    PauseReason::Active
+                ) {
+                    Some(ThrottleReason::GpuLoad) => PauseReason::HighGpuLoad,
+                    Some(ThrottleReason::CpuLoad) => PauseReason::HighCpuLoad,
+                    Some(ThrottleReason::LowFps) => PauseReason::LowGpuFps,
+                    None => PauseReason::Active,
                 }
             }
         };
@@ -372,14 +395,28 @@ impl ChromaWallApp {
             ],
         };
 
+        let fps_overlay = self.config.show_fps.then(|| FpsOverlayData {
+            fps: self.perf_guard.measured_fps(),
+            gpu_load_percent: self.perf_guard.last_gpu_load(),
+        });
+
         let render_start = Instant::now();
-        match renderer.render(&gpu.device, &gpu.queue, uniforms) {
+        match renderer.render(&gpu.device, &gpu.queue, uniforms, fps_overlay) {
             Ok(()) => {
                 let render_ms = render_start.elapsed().as_secs_f32() * 1000.0;
                 self.perf_guard.record_frame(render_ms, raw_dt, now);
             }
             Err(wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) => {
-                renderer.reconfigure(&gpu.device);
+                if let Some(size) = self.wallpaper_window.as_ref().map(|w| w.inner_size()) {
+                    if size.width > 0 && size.height > 0 {
+                        log::debug!(
+                            "Wallpaper surface lost/outdated; reconfiguring to {}x{}",
+                            size.width,
+                            size.height
+                        );
+                        renderer.reconfigure(&gpu.device, size.width, size.height);
+                    }
+                }
             }
             Err(wgpu::SurfaceError::Timeout) => {
                 log::debug!("Wallpaper surface timed out; skipping frame.");
@@ -449,11 +486,23 @@ impl ApplicationHandler for ChromaWallApp {
             self.platform.maintain_wallpaper_layer(&window);
         }
 
+        let inner_size = window.inner_size();
+        let init_width = if inner_size.width > 0 {
+            inner_size.width
+        } else {
+            self.monitor_rect.width
+        };
+        let init_height = if inner_size.height > 0 {
+            inner_size.height
+        } else {
+            self.monitor_rect.height
+        };
+
         // Initialize wgpu renderer & shared GPU context.
         match WallpaperRenderer::new(
             window.clone(),
-            self.monitor_rect.width,
-            self.monitor_rect.height,
+            init_width,
+            init_height,
             self.config.render_scale,
         ) {
             Ok((renderer, gpu)) => {
@@ -520,6 +569,7 @@ impl ApplicationHandler for ChromaWallApp {
                         pause_reason: self.pause_reason,
                         measured_fps: self.perf_guard.measured_fps(),
                         cpu_load_percent: self.perf_guard.last_cpu_load(),
+                        gpu_load_percent: self.perf_guard.last_gpu_load(),
                         last_shader_error: self.last_shader_error.as_deref(),
                     };
                     ui_actions = Some(settings.render(
@@ -560,9 +610,8 @@ impl ApplicationHandler for ChromaWallApp {
                 return;
             }
 
-            if let (Some(settings), Some(gpu)) = (self.settings_window.as_mut(), self.gpu.as_ref())
-            {
-                settings.handle_event(&event, &gpu.device);
+            if let Some(settings) = self.settings_window.as_mut() {
+                settings.handle_event(&event);
             }
             return;
         }
@@ -637,7 +686,10 @@ impl ApplicationHandler for ChromaWallApp {
 }
 
 fn main() {
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+    env_logger::Builder::from_env(
+        env_logger::Env::default().default_filter_or("info,wgpu_hal::vulkan::conv=error"),
+    )
+    .init();
     log::info!("Starting {APP_NAME}...");
 
     let event_loop = EventLoop::new().expect("Failed to create winit event loop");

@@ -11,6 +11,7 @@ use crate::config::APP_NAME;
 use crate::platform::{MonitorRect, PausePolicy, PauseReason, PlatformHost};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
@@ -19,6 +20,11 @@ use windows::core::PCWSTR;
 use windows::Win32::Foundation::{BOOL, FILETIME, HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTOPRIMARY,
+};
+use windows::Win32::System::Performance::{
+    PdhAddEnglishCounterW, PdhCloseQuery, PdhCollectQueryData, PdhGetFormattedCounterArrayW,
+    PdhOpenQueryW, PDH_FMT_COUNTERVALUE_ITEM_W, PDH_FMT_DOUBLE, PDH_HCOUNTER, PDH_HQUERY,
+    PDH_MORE_DATA,
 };
 use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows::Win32::System::Registry::{
@@ -42,9 +48,125 @@ use winit::window::Window;
 /// Registry subkey used for per-user Windows startup programs.
 const RUN_REG_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 
+const PDH_SUCCESS: u32 = 0;
+
+/// PDH `\GPU Engine(*)\Utilization Percentage` sampler for Windows 10/11 (NVIDIA/AMD/Intel).
+struct WindowsGpuPdh {
+    query: PDH_HQUERY,
+    counter: PDH_HCOUNTER,
+}
+
+impl WindowsGpuPdh {
+    fn new() -> Option<Self> {
+        unsafe {
+            let mut query = PDH_HQUERY::default();
+            if PdhOpenQueryW(PCWSTR::null(), 0, &mut query) != PDH_SUCCESS || query.is_invalid() {
+                return None;
+            }
+
+            let counter_path = WindowsPlatformHost::to_wide("\\GPU Engine(*)\\Utilization Percentage");
+            let mut counter = PDH_HCOUNTER::default();
+            if PdhAddEnglishCounterW(query, PCWSTR(counter_path.as_ptr()), 0, &mut counter)
+                != PDH_SUCCESS
+                || counter.is_invalid()
+            {
+                let _ = PdhCloseQuery(query);
+                return None;
+            }
+
+            // Collect initial baseline sample so subsequent polls return valid utilization deltas.
+            let _ = PdhCollectQueryData(query);
+            Some(Self { query, counter })
+        }
+    }
+
+    fn strip_pid_prefix(instance_name: &str) -> &str {
+        if let Some(rest) = instance_name.strip_prefix("pid_") {
+            if let Some(pos) = rest.find('_') {
+                if !rest[..pos].is_empty() && rest[..pos].bytes().all(|b| b.is_ascii_digit()) {
+                    return &rest[pos + 1..];
+                }
+            }
+        }
+        instance_name
+    }
+
+    fn sample(&self) -> Option<f32> {
+        unsafe {
+            if PdhCollectQueryData(self.query) != PDH_SUCCESS {
+                return None;
+            }
+
+            let mut buf_size = 0u32;
+            let mut item_count = 0u32;
+            let status = PdhGetFormattedCounterArrayW(
+                self.counter,
+                PDH_FMT_DOUBLE,
+                &mut buf_size,
+                &mut item_count,
+                None,
+            );
+            if status != PDH_MORE_DATA || buf_size == 0 || item_count == 0 {
+                return None;
+            }
+
+            // Use 8-byte aligned backing storage for PDH_FMT_COUNTERVALUE_ITEM_W array.
+            let mut raw_buf = vec![0u64; (buf_size as usize).div_ceil(8)];
+            let status = PdhGetFormattedCounterArrayW(
+                self.counter,
+                PDH_FMT_DOUBLE,
+                &mut buf_size,
+                &mut item_count,
+                Some(raw_buf.as_mut_ptr() as *mut PDH_FMT_COUNTERVALUE_ITEM_W),
+            );
+            if status != PDH_SUCCESS || item_count == 0 {
+                return None;
+            }
+
+            let items = std::slice::from_raw_parts(
+                raw_buf.as_ptr() as *const PDH_FMT_COUNTERVALUE_ITEM_W,
+                item_count as usize,
+            );
+
+            let mut engine_totals: HashMap<String, f64> = HashMap::new();
+            for item in items {
+                // PDH_CSTATUS_VALID_DATA (0) or PDH_CSTATUS_NEW_DATA (1)
+                if item.FmtValue.CStatus > 1 || item.szName.0.is_null() {
+                    continue;
+                }
+                let mut len = 0usize;
+                while len < 512 && *item.szName.0.add(len) != 0 {
+                    len += 1;
+                }
+                let name = String::from_utf16_lossy(std::slice::from_raw_parts(item.szName.0, len));
+                let engine_key = Self::strip_pid_prefix(&name).to_string();
+                let val = item.FmtValue.Anonymous.doubleValue;
+                if val.is_finite() && val >= 0.0 {
+                    *engine_totals.entry(engine_key).or_insert(0.0) += val;
+                }
+            }
+
+            engine_totals
+                .values()
+                .copied()
+                .reduce(f64::max)
+                .map(|max_val| (max_val as f32).clamp(0.0, 100.0))
+        }
+    }
+}
+
+impl Drop for WindowsGpuPdh {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = PdhCloseQuery(self.query);
+        }
+    }
+}
+
 /// Windows 11 implementation of `PlatformHost`.
 pub struct WindowsPlatformHost {
     prev_cpu_times: Cell<Option<(u64, u64, u64)>>,
+    gpu_pdh: Option<WindowsGpuPdh>,
 }
 
 impl WindowsPlatformHost {
@@ -52,6 +174,7 @@ impl WindowsPlatformHost {
     pub fn new() -> Self {
         Self {
             prev_cpu_times: Cell::new(None),
+            gpu_pdh: WindowsGpuPdh::new(),
         }
     }
 
@@ -529,5 +652,9 @@ impl PlatformHost for WindowsPlatformHost {
         }
         let busy_delta = total_delta.saturating_sub(idle_delta);
         Some(((busy_delta as f32 / total_delta as f32) * 100.0).clamp(0.0, 100.0))
+    }
+
+    fn sample_gpu_load_percent(&self) -> Option<f32> {
+        self.gpu_pdh.as_ref().and_then(|pdh| pdh.sample())
     }
 }
